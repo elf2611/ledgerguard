@@ -20,7 +20,14 @@
   - **At-Least-Once Semantics & Receiver Idempotency:** Each event carries a stable `event_id` (`outbox_events.id`). If Worker A delivers HTTP `2xx` right as its lease expires, Worker B redelivers the same `event_id`; receivers (including the demo receiver) deduplicate on `event_id`.
 - **DLQ & Replay:** Exhausted events move to `DLQ` with `last_error`; `POST /v1/outbox/{id}/replay` resets to `PENDING`.
 
-## 4. Health, Metrics & Logging
+## 4. Webhook Secret Key Rotation Runbook
+1. Generate a new 32-byte base64 key for `k2` and add it to `WEBHOOK_SECRET_KEYS_JSON` + `WEBHOOK_SECRET_KEY_METADATA_JSON` (`activated_at` UTC), retaining `k1` in `WorkerWebhookDecryptor` until all rows are migrated.
+2. Run `scripts/provision_webhook_key_seq.sql -v kid=k2` as admin (verifies `MAXVALUE 1000000 NO CYCLE CACHE 1`, grants `USAGE` only to `ledgerguard_app`).
+3. Switch `WEBHOOK_SECRET_ACTIVE_KID=k2` across API instances.
+4. Run `WebhookKeyRotationTool` to decrypt `k1` ciphertexts and re-encrypt with `k2` + fresh `nextval()`.
+5. Remove `k1` from the keyring only after zero `k1` rows remain in `ledgerguard.tenants`.
+
+## 5. Health, Metrics & Logging
 - `GET /health`: Checks PostgreSQL (`SELECT 1`) and Redis (`PING`) -> `200` or `503`.
 - `GET /metrics`: Lightweight counters (transfers, retries, outbox pending/processing/DLQ).
 - `structlog` JSON logs with `request_id`, `tenant_id`, and secret redaction.

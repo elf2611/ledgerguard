@@ -16,12 +16,16 @@ class UnitOfWorkPort(Protocol):
     async def rollback(self) -> None: ...
 
 
+class KeyUsageCounterPort(Protocol):
+    """Abstract atomic invocation counter port for encryption keys."""
+
+    async def reserve_invocation(self, *, kid: str) -> int: ...
+
+
 class SecretCipherPort(Protocol):
     """Abstract AEAD cipher port for tenant webhook secrets."""
 
-    def encrypt(self, *, tenant_id: UUID, plaintext: str) -> tuple[str, str]: ...
-
-    def decrypt(self, *, tenant_id: UUID, ciphertext: str, kid: str) -> str: ...
+    async def encrypt_secret(self, *, tenant_id: UUID, plaintext: str) -> tuple[str, str]: ...
 
 
 class WebhookGatewayPort(Protocol):

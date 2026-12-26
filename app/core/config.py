@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Literal
 
 from pydantic import Field, field_validator
@@ -31,6 +32,9 @@ class Settings(BaseSettings):
     webhook_secret_keys_json: str = Field(
         default='{"k1":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}'
     )
+    webhook_secret_key_metadata_json: str = Field(
+        default='{"k1":{"activated_at":"2026-12-01T00:00:00+00:00"}}'
+    )
     allow_local_webhooks: bool = False
 
     @field_validator("database_url", "migrator_database_url")
@@ -50,3 +54,21 @@ class Settings(BaseSettings):
         if self.webhook_secret_active_kid not in raw:
             raise ValueError("WEBHOOK_SECRET_ACTIVE_KID must exist in WEBHOOK_SECRET_KEYS_JSON")
         return raw
+
+    def parsed_webhook_key_metadata(self) -> dict[str, datetime]:
+        """Parse shared UTC key activation timestamps keyed by kid."""
+        raw: object = json.loads(self.webhook_secret_key_metadata_json)
+        if not isinstance(raw, dict):
+            raise ValueError("WEBHOOK_SECRET_KEY_METADATA_JSON must be a JSON object")
+        result: dict[str, datetime] = {}
+        for kid, meta in raw.items():
+            if not isinstance(kid, str) or not isinstance(meta, dict):
+                raise ValueError("Key metadata entries must map string kid to object")
+            activated_raw = meta.get("activated_at")
+            if not isinstance(activated_raw, str):
+                raise ValueError(f"Missing activated_at string for kid '{kid}'")
+            dt = datetime.fromisoformat(activated_raw)
+            if dt.tzinfo is None:
+                raise ValueError(f"activated_at for kid '{kid}' must include UTC timezone")
+            result[kid] = dt
+        return result

@@ -15,3 +15,23 @@ class InvalidStateTransitionError(DomainError):
 
 class CurrencyMismatchError(DomainError):
     """Raised when accounts or journal lines mix currencies."""
+
+
+class WebhookCipherError(DomainError):
+    """Base exception for webhook secret encryption/decryption failures."""
+
+
+class KeyRotationRequiredError(WebhookCipherError):
+    """Raised when an encryption key reaches its 1,000,000 invocation or 90-day limit."""
+
+
+class KeySequenceMissingError(WebhookCipherError):
+    """Raised when the PostgreSQL usage sequence for an active kid does not exist."""
+
+
+class UnknownKeyIdError(WebhookCipherError):
+    """Raised when decryption is requested for an unknown key ID."""
+
+
+class InvalidCiphertextError(WebhookCipherError):
+    """Raised when ciphertext is malformed or AES-GCM authentication fails."""
