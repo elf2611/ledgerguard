@@ -1,0 +1,24 @@
+# LedgerGuard Documentation Index
+
+- **Source of Truth:** [PROJECT_REQUIREMENTS_BRIEF.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/source/PROJECT_REQUIREMENTS_BRIEF.md)
+- **Product & Scope:**
+  - [PRD.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/PRD.md) — Functional, NFR, security, and performance requirements (`FR-LG-*`, `NFR-LG-*`, `SEC-LG-*`, `PERF-LG-*`)
+  - [SCOPE_AND_NON_GOALS.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/SCOPE_AND_NON_GOALS.md) — MVP boundaries and explicit exclusions
+  - [OPEN_QUESTIONS.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/OPEN_QUESTIONS.md) — Unresolved decisions (`PROPOSED — AWAITING HUMAN APPROVAL`)
+- **Domain, Architecture & Contracts:**
+  - [DOMAIN_MODEL.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/DOMAIN_MODEL.md) — Entities, double-entry invariants, FSMs
+  - [USER_AND_SYSTEM_FLOWS.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/USER_AND_SYSTEM_FLOWS.md) — End-to-end API and worker flows
+  - [ARCHITECTURE.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/ARCHITECTURE.md) — Modular monolith design
+  - [DATABASE.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/DATABASE.md) — 11-table PostgreSQL 16 schema, triggers, locking
+  - [API_CONTRACTS.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/API_CONTRACTS.md) — Endpoint schemas, status codes, headers
+- **Security, Reliability, Testing & Roadmaps:**
+  - [SECURITY_THREAT_MODEL.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/SECURITY_THREAT_MODEL.md)
+  - [RELIABILITY_AND_OPERATIONS.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/RELIABILITY_AND_OPERATIONS.md)
+  - [TEST_STRATEGY.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/TEST_STRATEGY.md)
+  - [BENCHMARK_PLAN.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/BENCHMARK_PLAN.md)
+  - [IMPLEMENTATION_ROADMAP.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/IMPLEMENTATION_ROADMAP.md)
+  - [REQUIREMENTS_TRACEABILITY.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/REQUIREMENTS_TRACEABILITY.md)
+  - [PORTFOLIO_ROADMAP.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/PORTFOLIO_ROADMAP.md) — Project 2 (EvalGate)
+- **Architecture Decision Records:**
+  - [ADR-0001.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/DECISIONS/ADR-0001.md) — Stack, runtime compatibility, dependencies
+  - [ADR-0002.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/DECISIONS/ADR-0002.md) — Financial invariants, idempotency, SSRF, repo boundaries
