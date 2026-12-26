@@ -152,7 +152,9 @@ async def test_alembic_upgrade_downgrade_upgrade_and_11_tables(
     finally:
         await conn.close()
 
+    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_grant_handoff.sql")
     await asyncio.to_thread(command.downgrade, cfg, "base")
+    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
     conn = await asyncpg.connect(disposable_db["migrator_dsn"])
     try:
         tables_after_down = await conn.fetch(
@@ -167,7 +169,9 @@ async def test_alembic_upgrade_downgrade_upgrade_and_11_tables(
     _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
     await asyncio.to_thread(command.check, cfg)
     # Downgrade to 001_initial_schema so M0.2 constraint tests run without M0.3 draft-seal triggers
+    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_grant_handoff.sql")
     await asyncio.to_thread(command.downgrade, cfg, "001_initial_schema")
+    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
     conn = await asyncpg.connect(disposable_db["migrator_dsn"])
     try:
         tables_reup = {

@@ -114,13 +114,16 @@ async def test_m03_migration_downgrade_upgrade_and_handoff_privileges(
 ) -> None:
     """Verify 002 downgrade/upgrade, definer ownership, revoked handoff, and PUBLIC revoke."""
     cfg = _alembic_config(m03_db["migrator_async_url"])
-    await asyncio.to_thread(command.downgrade, cfg, "001_initial_schema")
     _run_psql(m03_db["db_name"], PROJECT_ROOT / "scripts" / "m03_grant_handoff.sql")
+    await asyncio.to_thread(command.downgrade, cfg, "001_initial_schema")
     await asyncio.to_thread(command.upgrade, cfg, "head")
     _run_psql(m03_db["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
 
     conn = await asyncpg.connect(m03_db["migrator_dsn"])
     try:
+        who = await conn.fetchrow("SELECT current_user, session_user")
+        assert who["current_user"] == "ledgerguard_migrator"
+        assert who["session_user"] == "ledgerguard_migrator"
         fn = await conn.fetchrow(
             """
             SELECT p.prosecdef, pg_get_userbyid(p.proowner) AS owner, p.proconfig
@@ -350,6 +353,38 @@ async def test_journal_triggers_immutability_and_deferred_guard(
             await mig.execute("TRUNCATE ledgerguard.journal_lines")
         with pytest.raises(asyncpg.InsufficientPrivilegeError):
             await mig.execute("TRUNCATE ledgerguard.journal_entries CASCADE")
+
+        # 5. Moving a draft line into a posted journal entry (NEW.entry_id check) must fail
+        e_draft = uuid.uuid4()
+        draft_line = uuid.uuid4()
+        with pytest.raises(asyncpg.InsufficientPrivilegeError):
+            async with mig.transaction():
+                await mig.execute(
+                    """
+                    INSERT INTO ledgerguard.journal_entries
+                        (id, tenant_id, currency, reference_type, reference_id)
+                    VALUES ($1, $2, 'INR', 'T', $3)
+                    """,
+                    e_draft,
+                    t_id,
+                    uuid.uuid4(),
+                )
+                await mig.execute(
+                    """
+                    INSERT INTO ledgerguard.journal_lines
+                        (id, tenant_id, entry_id, account_id, currency, debit_minor, credit_minor)
+                    VALUES ($1, $2, $3, $4, 'INR', 10, 0)
+                    """,
+                    draft_line,
+                    t_id,
+                    e_draft,
+                    acc_1,
+                )
+                await mig.execute(
+                    "UPDATE ledgerguard.journal_lines SET entry_id = $1 WHERE id = $2",
+                    e_ok,
+                    draft_line,
+                )
     finally:
         await mig.close()
 
@@ -423,11 +458,19 @@ async def test_post_journal_as_app_role_accounting_and_security(
             )
 
         # Overdraft-enabled account funds CREDIT wallet + DEBIT clearing + outbox atomically
-        # + pg_temp shadowing resistance
+        # + pg_temp shadowing resistance (both accounts and _lg_post_lines)
         await app.execute(
             "CREATE TEMP TABLE accounts "
             "(id UUID, tenant_id UUID, currency CHAR(3), normal_side TEXT, "
             "balance_minor BIGINT, held_minor BIGINT, allow_overdraft BOOLEAN)"
+        )
+        await app.execute(
+            "CREATE TEMP TABLE _lg_post_lines "
+            "(account_id UUID, debit_minor BIGINT, credit_minor BIGINT)"
+        )
+        await app.execute(
+            "INSERT INTO _lg_post_lines VALUES ($1, 999999, 0)",
+            acc_wallet,
         )
         entry_1 = await app.fetchval(
             "SELECT ledgerguard.post_journal("

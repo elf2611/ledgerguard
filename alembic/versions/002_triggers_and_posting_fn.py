@@ -161,7 +161,7 @@ def upgrade() -> None:
         """
     )
 
-    # 5. Journal lines immutability + no late inserts after parent posted_at is set
+    # 5. Journal lines immutability (OLD & NEW parents) + no late inserts
     op.execute(
         """
         CREATE FUNCTION ledgerguard.fn_journal_lines_immutability()
@@ -170,18 +170,31 @@ def upgrade() -> None:
         SET search_path = pg_catalog, ledgerguard, pg_temp
         AS $$
         DECLARE
-            v_posted_at TIMESTAMPTZ;
+            v_parent RECORD;
+            v_parent_ids UUID[];
         BEGIN
-            SELECT je.posted_at
-            INTO v_posted_at
-            FROM ledgerguard.journal_entries je
-            WHERE je.id = OLD.entry_id
-            FOR UPDATE;
-
-            IF v_posted_at IS NOT NULL THEN
-                RAISE EXCEPTION 'Lines belonging to posted journal entries are immutable'
-                    USING ERRCODE = '42501';
+            IF TG_OP = 'DELETE' THEN
+                v_parent_ids := ARRAY[OLD.entry_id];
+            ELSIF NEW.entry_id = OLD.entry_id THEN
+                v_parent_ids := ARRAY[OLD.entry_id];
+            ELSE
+                SELECT pg_catalog.array_agg(u.id ORDER BY u.id)
+                INTO v_parent_ids
+                FROM (VALUES (OLD.entry_id), (NEW.entry_id)) AS u(id);
             END IF;
+
+            FOR v_parent IN
+                SELECT je.id, je.posted_at
+                FROM ledgerguard.journal_entries je
+                WHERE je.id = ANY(v_parent_ids)
+                ORDER BY je.id
+                FOR UPDATE
+            LOOP
+                IF v_parent.posted_at IS NOT NULL THEN
+                    RAISE EXCEPTION 'Lines belonging to or moved into posted entries are immutable'
+                        USING ERRCODE = '42501';
+                END IF;
+            END LOOP;
 
             IF TG_OP = 'DELETE' THEN
                 RETURN OLD;
@@ -297,12 +310,11 @@ def upgrade() -> None:
             v_credit BIGINT;
             v_total_debit BIGINT := 0;
             v_total_credit BIGINT := 0;
-            v_sorted_ids UUID[];
+            v_distinct_count INT := 0;
             v_locked_count INT := 0;
             v_acc RECORD;
             v_delta BIGINT;
             v_new_balance BIGINT;
-            v_agg RECORD;
         BEGIN
             IF p_tenant_id IS NULL OR p_currency IS NULL OR p_reference_type IS NULL
                OR p_reference_id IS NULL OR p_lines IS NULL THEN
@@ -320,13 +332,6 @@ def upgrade() -> None:
                 RAISE EXCEPTION 'p_outbox_event_type and p_outbox_payload must both be set or NULL'
                     USING ERRCODE = '22023';
             END IF;
-
-            CREATE TEMP TABLE IF NOT EXISTS _lg_post_lines (
-                account_id UUID NOT NULL,
-                debit_minor BIGINT NOT NULL,
-                credit_minor BIGINT NOT NULL
-            ) ON COMMIT DROP;
-            TRUNCATE _lg_post_lines;
 
             FOR v_line IN SELECT value FROM pg_catalog.jsonb_array_elements(p_lines)
             LOOP
@@ -356,9 +361,6 @@ def upgrade() -> None:
 
                 v_total_debit := v_total_debit + v_debit;
                 v_total_credit := v_total_credit + v_credit;
-
-                INSERT INTO _lg_post_lines (account_id, debit_minor, credit_minor)
-                VALUES (v_account_id, v_debit, v_credit);
             END LOOP;
 
             IF v_total_debit <> v_total_credit OR v_total_debit <= 0 THEN
@@ -367,17 +369,32 @@ def upgrade() -> None:
                     USING ERRCODE = '22023';
             END IF;
 
-            SELECT pg_catalog.array_agg(sub.account_id ORDER BY sub.account_id)
-            INTO v_sorted_ids
-            FROM (SELECT DISTINCT l.account_id FROM _lg_post_lines l) sub;
+            SELECT COUNT(DISTINCT (el ->> 'account_id')::UUID)
+            INTO v_distinct_count
+            FROM pg_catalog.jsonb_array_elements(p_lines) el;
 
             FOR v_acc IN
-                SELECT a.id, a.tenant_id, a.currency, a.normal_side,
-                       a.balance_minor, a.held_minor, a.allow_overdraft
+                SELECT
+                    a.id,
+                    a.tenant_id,
+                    a.currency,
+                    a.normal_side,
+                    a.balance_minor,
+                    a.held_minor,
+                    a.allow_overdraft,
+                    agg.sum_debit,
+                    agg.sum_credit
                 FROM ledgerguard.accounts a
-                WHERE a.id = ANY(v_sorted_ids)
+                JOIN (
+                    SELECT
+                        (el ->> 'account_id')::UUID AS account_id,
+                        COALESCE(SUM((el ->> 'debit_minor')::BIGINT), 0)::BIGINT AS sum_debit,
+                        COALESCE(SUM((el ->> 'credit_minor')::BIGINT), 0)::BIGINT AS sum_credit
+                    FROM pg_catalog.jsonb_array_elements(p_lines) el
+                    GROUP BY 1
+                ) agg ON agg.account_id = a.id
                 ORDER BY a.id
-                FOR UPDATE
+                FOR UPDATE OF a
             LOOP
                 v_locked_count := v_locked_count + 1;
 
@@ -392,17 +409,10 @@ def upgrade() -> None:
                         USING ERRCODE = '22023';
                 END IF;
 
-                SELECT
-                    COALESCE(SUM(l.debit_minor), 0)::BIGINT AS sum_debit,
-                    COALESCE(SUM(l.credit_minor), 0)::BIGINT AS sum_credit
-                INTO v_agg
-                FROM _lg_post_lines l
-                WHERE l.account_id = v_acc.id;
-
                 IF v_acc.normal_side = 'CREDIT' THEN
-                    v_delta := v_agg.sum_credit - v_agg.sum_debit;
+                    v_delta := v_acc.sum_credit - v_acc.sum_debit;
                 ELSE
-                    v_delta := v_agg.sum_debit - v_agg.sum_credit;
+                    v_delta := v_acc.sum_debit - v_acc.sum_credit;
                 END IF;
 
                 v_new_balance := v_acc.balance_minor + v_delta;
@@ -418,7 +428,7 @@ def upgrade() -> None:
                 WHERE id = v_acc.id AND tenant_id = p_tenant_id;
             END LOOP;
 
-            IF v_locked_count <> pg_catalog.array_length(v_sorted_ids, 1) THEN
+            IF v_locked_count <> v_distinct_count THEN
                 RAISE EXCEPTION 'One or more referenced accounts do not exist'
                     USING ERRCODE = 'P0002';
             END IF;
@@ -434,11 +444,11 @@ def upgrade() -> None:
                 pg_catalog.gen_random_uuid(),
                 p_tenant_id,
                 v_entry_id,
-                l.account_id,
+                (el ->> 'account_id')::UUID,
                 p_currency,
-                l.debit_minor,
-                l.credit_minor
-            FROM _lg_post_lines l;
+                (el ->> 'debit_minor')::BIGINT,
+                (el ->> 'credit_minor')::BIGINT
+            FROM pg_catalog.jsonb_array_elements(p_lines) el;
 
             UPDATE ledgerguard.journal_entries
             SET posted_at = pg_catalog.now()
@@ -469,10 +479,16 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("SET LOCAL ROLE ledgerguard_definer;")
+    op.execute(
+        "REVOKE ALL ON FUNCTION ledgerguard.post_journal("
+        "UUID, CHAR(3), TEXT, UUID, JSONB, TEXT, JSONB) FROM ledgerguard_app;"
+    )
     op.execute(
         "DROP FUNCTION IF EXISTS "
         "ledgerguard.post_journal(UUID, CHAR(3), TEXT, UUID, JSONB, TEXT, JSONB);"
     )
+    op.execute("RESET ROLE;")
     op.execute(
         "DROP TRIGGER IF EXISTS trg_journal_entries_require_posted ON ledgerguard.journal_entries;"
     )
