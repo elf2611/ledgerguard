@@ -3,8 +3,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
-import pathlib
-import subprocess
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -33,43 +31,15 @@ from app.infrastructure.security.webhook_cipher import (
     WorkerWebhookDecryptor,
     decode_aes256_key,
 )
+from tests.integration.db_harness import (
+    PROJECT_ROOT,
+    create_disposable_test_db,
+    drop_disposable_test_db,
+    run_test_psql,
+)
 
-PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
-POSTGRES_ADMIN_DSN = "postgresql://postgres:dev_postgres_password@127.0.0.1:5432/postgres"
-MIGRATOR_PW = "test_migrator_pw_dev"
-APP_PW = "test_app_pw_dev"
 KEY_1_B64 = base64.b64encode(b"1" * 32).decode("ascii")
 KEY_2_B64 = base64.b64encode(b"2" * 32).decode("ascii")
-
-
-def _run_psql(db_name: str, script_path: pathlib.Path, extra_vars: list[str] | None = None) -> None:
-    cmd = [
-        "docker",
-        "compose",
-        "exec",
-        "-T",
-        "postgres",
-        "psql",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-U",
-        "postgres",
-        "-d",
-        db_name,
-    ]
-    if extra_vars:
-        cmd.extend(extra_vars)
-    proc = subprocess.run(
-        cmd,
-        input=script_path.read_bytes(),
-        capture_output=True,
-        cwd=PROJECT_ROOT,
-        check=False,
-    )
-    assert proc.returncode == 0, (
-        f"psql failed ({script_path.name}):\nSTDOUT:{proc.stdout.decode()}\n"
-        f"STDERR:{proc.stderr.decode()}"
-    )
 
 
 def _alembic_config(migrator_async_url: str) -> Config:
@@ -80,57 +50,18 @@ def _alembic_config(migrator_async_url: str) -> Config:
 
 @pytest_asyncio.fixture(scope="module")
 async def m04_db() -> AsyncIterator[dict[str, str]]:
-    """Create disposable DB, migrate 001..003, and drop on teardown."""
-    db_name = f"ledgerguard_test_{uuid.uuid4().hex[:12]}"
-    assert db_name.startswith("ledgerguard_test_")
+    """Create disposable DB on postgres_test, migrate 001..003, and drop on teardown."""
+    db_info = await create_disposable_test_db()
+    run_test_psql(db_info["db_name"], PROJECT_ROOT / "scripts" / "m03_grant_handoff.sql")
 
-    admin_conn = await asyncpg.connect(POSTGRES_ADMIN_DSN)
-    try:
-        await admin_conn.execute(f'CREATE DATABASE "{db_name}"')
-    finally:
-        await admin_conn.close()
-
-    _run_psql(
-        "postgres",
-        PROJECT_ROOT / "scripts" / "bootstrap_roles.sql",
-        ["-v", f"migrator_pw={MIGRATOR_PW}", "-v", f"app_pw={APP_PW}"],
-    )
-    _run_psql(db_name, PROJECT_ROOT / "scripts" / "bootstrap_schemas.sql")
-    _run_psql(db_name, PROJECT_ROOT / "scripts" / "m03_grant_handoff.sql")
-
-    migrator_async_url = (
-        f"postgresql+asyncpg://ledgerguard_migrator:{MIGRATOR_PW}@127.0.0.1:5432/{db_name}"
-    )
-    app_async_url = f"postgresql+asyncpg://ledgerguard_app:{APP_PW}@127.0.0.1:5432/{db_name}"
-    migrator_dsn = f"postgresql://ledgerguard_migrator:{MIGRATOR_PW}@127.0.0.1:5432/{db_name}"
-    app_dsn = f"postgresql://ledgerguard_app:{APP_PW}@127.0.0.1:5432/{db_name}"
-
-    cfg = _alembic_config(migrator_async_url)
+    cfg = _alembic_config(db_info["migrator_async_url"])
     await asyncio.to_thread(command.upgrade, cfg, "head")
-    _run_psql(db_name, PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
+    run_test_psql(db_info["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
 
     try:
-        yield {
-            "db_name": db_name,
-            "migrator_async_url": migrator_async_url,
-            "app_async_url": app_async_url,
-            "migrator_dsn": migrator_dsn,
-            "app_dsn": app_dsn,
-        }
+        yield db_info
     finally:
-        admin_conn = await asyncpg.connect(POSTGRES_ADMIN_DSN)
-        try:
-            await admin_conn.execute(
-                """
-                SELECT pg_terminate_backend(pid)
-                FROM pg_stat_activity
-                WHERE datname = $1 AND pid <> pg_backend_pid()
-                """,
-                db_name,
-            )
-            await admin_conn.execute(f'DROP DATABASE IF EXISTS "{db_name}"')
-        finally:
-            await admin_conn.close()
+        await drop_disposable_test_db(db_info["db_name"])
 
 
 async def test_aes_gcm_roundtrip_tamper_aad_key_validation_and_redaction(
@@ -265,9 +196,9 @@ async def test_key_rotation_provisioning_and_write_only_tenants(
 ) -> None:
     """Verify k2 provisioning, misconfigured sequence rejection, rotation, and write-only."""
     seq_script = PROJECT_ROOT / "scripts" / "provision_webhook_key_seq.sql"
-    _run_psql(m04_db["db_name"], seq_script, ["-v", "kid=k2"])
+    run_test_psql(m04_db["db_name"], seq_script, ["-v", "kid=k2"])
     # Idempotent re-run succeeds
-    _run_psql(m04_db["db_name"], seq_script, ["-v", "kid=k2"])
+    run_test_psql(m04_db["db_name"], seq_script, ["-v", "kid=k2"])
 
     mig = await asyncpg.connect(m04_db["migrator_dsn"])
     app = await asyncpg.connect(m04_db["app_dsn"])
@@ -277,7 +208,7 @@ async def test_key_rotation_provisioning_and_write_only_tenants(
         # Misconfigured sequence detection
         await mig.execute("CREATE SEQUENCE ledgerguard.webhook_key_usage_seq_bad MAXVALUE 500")
         with pytest.raises(AssertionError):
-            _run_psql(
+            run_test_psql(
                 m04_db["db_name"],
                 PROJECT_ROOT / "scripts" / "provision_webhook_key_seq.sql",
                 ["-v", "kid=bad"],

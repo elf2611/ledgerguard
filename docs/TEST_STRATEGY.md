@@ -3,7 +3,8 @@
 ## 1. Test Pyramid, Loop Config & Temporary PostgreSQL Setup
 - **Framework:** `pytest` + `pytest-asyncio` (`asyncio_mode = "auto"`, `asyncio_default_test_loop_scope = "session"`, `asyncio_default_fixture_loop_scope = "session"`). Matching `session` loop scopes prevent `asyncpg` cross-loop `Future` errors.
 - **Temporary PostgreSQL & Multi-Worker Setup:**
-  - Ephemeral per-test-session PostgreSQL database (via Docker Compose or `testcontainers` / dedicated test DB) migrated via `alembic upgrade head`.
+  - Ephemeral per-test-module disposable databases (`ledgerguard_test_*`) on the dedicated isolated **`postgres_test`** Docker Compose container (`127.0.0.1:5433`, separate volume `ledgerguard_pgdata_test`), never touching the persistent development `postgres` container (`127.0.0.1:5432`).
+  - `tests/integration/db_harness.py` fails safely if `LEDGERGUARD_TEST_PG_PORT == 5432`, `LEDGERGUARD_TEST_PG_SERVICE == "postgres"`, or host is non-local, and never falls back to `DATABASE_URL` or `MIGRATOR_DATABASE_URL`.
   - Single-connection tests isolate state via transaction rollback or unique `tenant_id` per test.
   - **Multi-worker / concurrency / lease-recovery tests** use independent `AsyncEngine` connection pools (committing real transactions across concurrent asyncio tasks or separate worker processes) and clean up by `tenant_id` or schema truncation.
 - **Static Gates:** `ruff check`, `ruff format --check`, `mypy --strict` (plus `domain` import-boundary test ensuring zero `fastapi`/`sqlalchemy`/`redis`/`httpx` imports in `app/domain/`).

@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import pathlib
-import subprocess
 import uuid
 from collections.abc import AsyncIterator
 
@@ -14,11 +12,14 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from alembic import command
-
-PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
-POSTGRES_ADMIN_DSN = "postgresql://postgres:dev_postgres_password@127.0.0.1:5432/postgres"
-MIGRATOR_PW = "test_migrator_pw_dev"
-APP_PW = "test_app_pw_dev"
+from tests.integration.db_harness import (
+    PROJECT_ROOT,
+    TEST_APP_PW,
+    TEST_MIGRATOR_PW,
+    create_disposable_test_db,
+    drop_disposable_test_db,
+    run_test_psql,
+)
 
 EXPECTED_TABLES = {
     "accounts",
@@ -35,37 +36,6 @@ EXPECTED_TABLES = {
 }
 
 
-def _run_psql(db_name: str, script_path: pathlib.Path, extra_vars: list[str] | None = None) -> None:
-    cmd = [
-        "docker",
-        "compose",
-        "exec",
-        "-T",
-        "postgres",
-        "psql",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-U",
-        "postgres",
-        "-d",
-        db_name,
-    ]
-    if extra_vars:
-        cmd.extend(extra_vars)
-    sql_bytes = script_path.read_bytes()
-    proc = subprocess.run(
-        cmd,
-        input=sql_bytes,
-        capture_output=True,
-        cwd=PROJECT_ROOT,
-        check=False,
-    )
-    assert proc.returncode == 0, (
-        f"psql failed ({script_path.name}):\nSTDOUT:{proc.stdout.decode()}\n"
-        f"STDERR:{proc.stderr.decode()}"
-    )
-
-
 def _alembic_config(migrator_async_url: str) -> Config:
     cfg = Config(str(PROJECT_ROOT / "alembic.ini"))
     cfg.set_main_option("sqlalchemy.url", migrator_async_url)
@@ -74,54 +44,19 @@ def _alembic_config(migrator_async_url: str) -> Config:
 
 @pytest_asyncio.fixture(scope="module")
 async def disposable_db() -> AsyncIterator[dict[str, str]]:
-    """Create a disposable PostgreSQL database, bootstrap roles/schemas, and drop on teardown."""
-    db_name = f"ledgerguard_test_{uuid.uuid4().hex[:12]}"
-    assert db_name.startswith("ledgerguard_test_")
-
-    admin_conn = await asyncpg.connect(POSTGRES_ADMIN_DSN)
-    try:
-        await admin_conn.execute(f'CREATE DATABASE "{db_name}"')
-    finally:
-        await admin_conn.close()
-
-    # Run bootstrap scripts twice to verify idempotency
-    for _ in range(2):
-        _run_psql(
-            "postgres",
-            PROJECT_ROOT / "scripts" / "bootstrap_roles.sql",
-            ["-v", f"migrator_pw={MIGRATOR_PW}", "-v", f"app_pw={APP_PW}"],
-        )
-        _run_psql(db_name, PROJECT_ROOT / "scripts" / "bootstrap_schemas.sql")
-
-    migrator_async_url = (
-        f"postgresql+asyncpg://ledgerguard_migrator:{MIGRATOR_PW}@127.0.0.1:5432/{db_name}"
+    """Create a disposable PostgreSQL database on postgres_test and drop on teardown."""
+    db_info = await create_disposable_test_db()
+    # Run bootstrap scripts a second time to verify idempotency
+    run_test_psql(
+        "postgres",
+        PROJECT_ROOT / "scripts" / "bootstrap_roles.sql",
+        ["-v", f"migrator_pw={TEST_MIGRATOR_PW}", "-v", f"app_pw={TEST_APP_PW}"],
     )
-    app_async_url = f"postgresql+asyncpg://ledgerguard_app:{APP_PW}@127.0.0.1:5432/{db_name}"
-    migrator_dsn = f"postgresql://ledgerguard_migrator:{MIGRATOR_PW}@127.0.0.1:5432/{db_name}"
-    app_dsn = f"postgresql://ledgerguard_app:{APP_PW}@127.0.0.1:5432/{db_name}"
-
+    run_test_psql(db_info["db_name"], PROJECT_ROOT / "scripts" / "bootstrap_schemas.sql")
     try:
-        yield {
-            "db_name": db_name,
-            "migrator_async_url": migrator_async_url,
-            "app_async_url": app_async_url,
-            "migrator_dsn": migrator_dsn,
-            "app_dsn": app_dsn,
-        }
+        yield db_info
     finally:
-        admin_conn = await asyncpg.connect(POSTGRES_ADMIN_DSN)
-        try:
-            await admin_conn.execute(
-                """
-                SELECT pg_terminate_backend(pid)
-                FROM pg_stat_activity
-                WHERE datname = $1 AND pid <> pg_backend_pid()
-                """,
-                db_name,
-            )
-            await admin_conn.execute(f'DROP DATABASE IF EXISTS "{db_name}"')
-        finally:
-            await admin_conn.close()
+        await drop_disposable_test_db(db_info["db_name"])
 
 
 async def test_alembic_upgrade_downgrade_upgrade_and_11_tables(
@@ -130,9 +65,9 @@ async def test_alembic_upgrade_downgrade_upgrade_and_11_tables(
     """Verify fresh -> upgrade head -> downgrade base -> upgrade head on disposable DB."""
     cfg = _alembic_config(disposable_db["migrator_async_url"])
 
-    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_grant_handoff.sql")
+    run_test_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_grant_handoff.sql")
     await asyncio.to_thread(command.upgrade, cfg, "head")
-    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
+    run_test_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
     conn = await asyncpg.connect(disposable_db["migrator_dsn"])
     try:
         tables = {
@@ -152,9 +87,9 @@ async def test_alembic_upgrade_downgrade_upgrade_and_11_tables(
     finally:
         await conn.close()
 
-    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_grant_handoff.sql")
+    run_test_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_grant_handoff.sql")
     await asyncio.to_thread(command.downgrade, cfg, "base")
-    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
+    run_test_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
     conn = await asyncpg.connect(disposable_db["migrator_dsn"])
     try:
         tables_after_down = await conn.fetch(
@@ -164,14 +99,14 @@ async def test_alembic_upgrade_downgrade_upgrade_and_11_tables(
     finally:
         await conn.close()
 
-    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_grant_handoff.sql")
+    run_test_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_grant_handoff.sql")
     await asyncio.to_thread(command.upgrade, cfg, "head")
-    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
+    run_test_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
     await asyncio.to_thread(command.check, cfg)
     # Downgrade to 001_initial_schema so M0.2 constraint tests run without M0.3 draft-seal triggers
-    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_grant_handoff.sql")
+    run_test_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_grant_handoff.sql")
     await asyncio.to_thread(command.downgrade, cfg, "001_initial_schema")
-    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
+    run_test_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
     conn = await asyncpg.connect(disposable_db["migrator_dsn"])
     try:
         tables_reup = {
