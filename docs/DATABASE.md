@@ -175,6 +175,13 @@ erDiagram
       - `(tenant_id, journal_entry_id) -> journal_entries(tenant_id, id)` (enforced when `journal_entry_id IS NOT NULL`).
     - **Index:** `(tenant_id, batch_id, id)` for cursor pagination.
 
+- **Migrations & Metadata Isolation:** Alembic async `env.py` uses `async_engine_from_config` + `connection.run_sync()` over `postgresql+asyncpg://` (`MIGRATOR_DATABASE_URL`), with `version_table_schema="ledgerguard_meta"`, `include_schemas=True`, and an `include_name` filter scoping inspection to `ledgerguard` only (preserving exactly 11 application tables in `ledgerguard`).
+- **Role Provisioning & Least-Privilege Grants:**
+  - Cluster roles (`ledgerguard_migrator`, `ledgerguard_definer` `NOLOGIN`, `ledgerguard_app`) are provisioned idempotently via `scripts/bootstrap_roles.sql` and `scripts/bootstrap_schemas.sql` (outside Alembic, no hardcoded passwords).
+  - `ledgerguard_app` has zero `TRUNCATE`/`DELETE`, zero writes on `journal_entries`/`journal_lines`, zero `UPDATE` on `accounts` (column-restricted `INSERT` forcing `0` defaults), column-restricted `SELECT` on `tenants` (excluding `webhook_secret_ciphertext`/`kid`), `SELECT, INSERT` only on `outbox_events` (until `ledgerguard_worker` in M4), and column-restricted `UPDATE` on operational tables.
+  - **Row-Level Isolation Note:** Composite FKs enforce tenant-consistent *relationships* only; PostgreSQL RLS is out of scope, so `tenant_id` filtering is enforced in every repository query.
+  - **M0.3 `SECURITY DEFINER` Ownership Handoff:** `ledgerguard_migrator` creates `post_journal()`, temporarily receives `GRANT ledgerguard_definer TO ledgerguard_migrator` + `GRANT CREATE ON SCHEMA ledgerguard TO ledgerguard_definer`, runs `ALTER FUNCTION ... OWNER TO ledgerguard_definer`, and immediately revokes both temporary grants.
+
 ---
 
 ## 3. Balance Consistency Approaches Evaluated (`OQ-002`, `PROPOSED — AWAITING HUMAN APPROVAL`)

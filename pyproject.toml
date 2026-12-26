@@ -44,3 +44,7 @@ python_version = "3.13"
 strict = true
 warn_unused_configs = true
 exclude = ["^\\.venv", "^\\.venv313"]
+
+[[tool.mypy.overrides]]
+module = ["asyncpg", "asyncpg.*"]
+ignore_missing_imports = true
