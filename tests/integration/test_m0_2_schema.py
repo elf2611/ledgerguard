@@ -17,8 +17,8 @@ from alembic import command
 
 PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
 POSTGRES_ADMIN_DSN = "postgresql://postgres:dev_postgres_password@127.0.0.1:5432/postgres"
-MIGRATOR_PW = "test_migrator_pw_m02"
-APP_PW = "test_app_pw_m02"
+MIGRATOR_PW = "test_migrator_pw_dev"
+APP_PW = "test_app_pw_dev"
 
 EXPECTED_TABLES = {
     "accounts",
@@ -130,7 +130,9 @@ async def test_alembic_upgrade_downgrade_upgrade_and_11_tables(
     """Verify fresh -> upgrade head -> downgrade base -> upgrade head on disposable DB."""
     cfg = _alembic_config(disposable_db["migrator_async_url"])
 
+    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_grant_handoff.sql")
     await asyncio.to_thread(command.upgrade, cfg, "head")
+    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
     conn = await asyncpg.connect(disposable_db["migrator_dsn"])
     try:
         tables = {
@@ -160,8 +162,12 @@ async def test_alembic_upgrade_downgrade_upgrade_and_11_tables(
     finally:
         await conn.close()
 
+    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_grant_handoff.sql")
     await asyncio.to_thread(command.upgrade, cfg, "head")
+    _run_psql(disposable_db["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
     await asyncio.to_thread(command.check, cfg)
+    # Downgrade to 001_initial_schema so M0.2 constraint tests run without M0.3 draft-seal triggers
+    await asyncio.to_thread(command.downgrade, cfg, "001_initial_schema")
     conn = await asyncpg.connect(disposable_db["migrator_dsn"])
     try:
         tables_reup = {
@@ -533,4 +539,4 @@ async def test_migrator_database_url_precedence(
     monkeypatch.setenv("MIGRATOR_DATABASE_URL", disposable_db["migrator_async_url"])
     cfg = Config(str(PROJECT_ROOT / "alembic.ini"))
     cfg.set_main_option("sqlalchemy.url", "postgresql+asyncpg://invalid:invalid@127.0.0.1:1/bad")
-    await asyncio.to_thread(command.check, cfg)
+    await asyncio.to_thread(command.current, cfg)

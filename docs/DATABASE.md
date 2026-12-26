@@ -180,7 +180,21 @@ erDiagram
   - Cluster roles (`ledgerguard_migrator`, `ledgerguard_definer` `NOLOGIN`, `ledgerguard_app`) are provisioned idempotently via `scripts/bootstrap_roles.sql` and `scripts/bootstrap_schemas.sql` (outside Alembic, no hardcoded passwords).
   - `ledgerguard_app` has zero `TRUNCATE`/`DELETE`, zero writes on `journal_entries`/`journal_lines`, zero `UPDATE` on `accounts` (column-restricted `INSERT` forcing `0` defaults), column-restricted `SELECT` on `tenants` (excluding `webhook_secret_ciphertext`/`kid`), `SELECT, INSERT` only on `outbox_events` (until `ledgerguard_worker` in M4), and column-restricted `UPDATE` on operational tables.
   - **Row-Level Isolation Note:** Composite FKs enforce tenant-consistent *relationships* only; PostgreSQL RLS is out of scope, so `tenant_id` filtering is enforced in every repository query.
-  - **M0.3 `SECURITY DEFINER` Ownership Handoff:** `ledgerguard_migrator` creates `post_journal()`, temporarily receives `GRANT ledgerguard_definer TO ledgerguard_migrator` + `GRANT CREATE ON SCHEMA ledgerguard TO ledgerguard_definer`, runs `ALTER FUNCTION ... OWNER TO ledgerguard_definer`, and immediately revokes both temporary grants.
+  - **M0.3 `SECURITY DEFINER` Ownership Handoff:** Before running `002_triggers_and_posting_fn`, admin runs `scripts/m03_grant_handoff.sql` (`GRANT ledgerguard_definer TO ledgerguard_migrator; GRANT CREATE ON SCHEMA ledgerguard TO ledgerguard_definer;`). `002` creates `ledgerguard.post_journal(...)`, transfers ownership to `ledgerguard_definer`, revokes `PUBLIC EXECUTE`, and grants `EXECUTE` to `ledgerguard_app` atomically. Immediately after, admin runs `scripts/m03_revoke_handoff.sql` to revoke the temporary membership and `CREATE` privilege.
+  - **`ledgerguard.post_journal(...)` Signature & Error Contract:**
+    ```sql
+    ledgerguard.post_journal(
+        p_tenant_id UUID,
+        p_currency CHAR(3),
+        p_reference_type TEXT,
+        p_reference_id UUID,
+        p_lines JSONB,           -- [{"account_id": uuid, "debit_minor": int, "credit_minor": int}, ...]
+        p_outbox_event_type TEXT DEFAULT NULL,
+        p_outbox_payload JSONB DEFAULT NULL
+    ) RETURNS UUID
+    ```
+    - Validates non-null params, `>= 2` lines, strictly positive single-side integer minor units, `SUM(debit) == SUM(credit)` (`22023`), account existence (`P0002`), tenant ownership (`42501`), matching currency (`22023`), and non-overdraft available funds (`P0001`).
+    - Aggregates deltas per account, locks distinct accounts ascending (`ORDER BY id FOR UPDATE`), updates `accounts.balance_minor` per `normal_side` (`CREDIT`: `credits - debits`; `DEBIT`: `debits - credits`), inserts draft entry + lines, seals `posted_at = pg_catalog.now()`, and optionally inserts `outbox_events`.
 
 ---
 
