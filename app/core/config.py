@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -36,6 +37,9 @@ class Settings(BaseSettings):
         default='{"k1":{"activated_at":"2026-12-01T00:00:00+00:00"}}'
     )
     allow_local_webhooks: bool = False
+
+    bootstrap_tenant_id: UUID = Field(default=UUID("11111111-1111-4111-8111-111111111111"))
+    bootstrap_tenant_name: str = Field(default="LedgerGuard Local Dev", min_length=1)
 
     @field_validator("database_url", "migrator_database_url")
     @classmethod

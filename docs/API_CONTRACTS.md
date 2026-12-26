@@ -18,16 +18,17 @@
 - **Purpose:** Create or revoke scoped API keys for the tenant.
 - **Auth:** Admin-scoped API key.
 - **Request:** `{ "action": "create", "scope": "read_write" | "admin", "name": "ci-runner" }` or `{ "action": "revoke", "key_id": "uuid" }`.
-- **Responses:** `201 Created` (returns plaintext `api_key` **once** on create) | `200 OK` (on revoke) | `401` | `403` | `404`.
+- **Responses:** `201 Created` (returns plaintext `api_key` **once** on create) | `200 OK` (on revoke) | `401` | `403` | `404` | `409` (cannot revoke final active `admin` key).
 
 ### `POST /v1/accounts`
-- **Purpose:** Create a tenant-scoped ledger account.
-- **Request:** `{ "name": "Customer Wallet", "currency": "INR", "allow_overdraft": false }`.
-- **Responses:** `201 Created` (`id`, `balance_minor: 0`, `held_minor: 0`, `currency`) | `401` | `422` | `429`.
+- **Purpose:** Create a tenant-scoped ledger account with zero opening balance (`balance_minor = 0`, `held_minor = 0`).
+- **Request:** `{ "name": "Customer Wallet", "currency": "INR", "normal_side": "CREDIT" | "DEBIT", "allow_overdraft": false }` (`normal_side` required; `extra="forbid"` rejects client-supplied `balance_minor`/`held_minor`).
+- **Responses:** `201 Created` (`id`, `normal_side`, `balance_minor: 0`, `held_minor: 0`, `available_minor: 0`, `currency`) | `401` | `422` | `429` | `503`.
 
 ### `GET /v1/accounts/{id}/statement`
-- **Purpose:** Return account balance, recent journal lines, and `SUM(journal_lines)` cross-check.
-- **Responses:** `200 OK` (`balance_minor`, `held_minor`, `computed_balance_minor`, `reconciled: true`, `lines: [...]`) | `401` | `404`.
+- **Purpose:** Return account balance, keyset-paginated posted `journal_lines` (`(posted_at DESC, line_id DESC)`), and full-ledger `SUM(journal_lines)` reconciliation.
+- **Query Params:** `cursor` (optional opaque base64 `(posted_at, line_id)`), `limit` (default `50`, max `200`).
+- **Responses:** `200 OK` (`balance_minor`, `held_minor`, `available_minor`, `computed_balance_minor`, `reconciled: true`, `lines: [...]`, `next_cursor`) | `401` | `404` | `429` | `503`.
 
 ### `POST /v1/transfers`
 - **Purpose:** Atomic Account A -> Account B transfer.

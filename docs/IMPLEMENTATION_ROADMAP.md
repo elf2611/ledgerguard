@@ -11,8 +11,8 @@
 - **Verification:** Migrations up/down cleanly; DB trigger tests prove immutability, late-line rejection, and deferred unposted-draft abort.
 
 ## Milestone 1: Tenancy, API Keys, Accounts & Rate Limiting (Days 5–8)
-- **Objective:** Scoped `lg_live_...` API keys (`SHA-256` + `hmac.compare_digest`), `POST /v1/api-keys`, `POST /v1/accounts`, `GET /v1/accounts/{id}/statement`, Redis 7 Lua token bucket, `GET /health`, `GET /metrics`.
-- **Verification:** Cross-tenant isolation tests, `StrictInt` float-rejection tests, `429` rate-limit tests, `max_body_size` `413` tests.
+- **Slices (`M1.1`–`M1.5`):** Persistent local DB activation + `bootstrap_tenant.py` (`M1.1`); `lg_live_...` API keys, scopes & last-admin protection (`M1.2`); Redis 7 Lua fail-closed token bucket (`M1.3`); accounts & keyset-paginated statements (`M1.4`); composition root `app/main.py` + `/health` & `/metrics` (`M1.5`). See [M1_IMPLEMENTATION_PLAN.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/M1_IMPLEMENTATION_PLAN.md).
+- **Verification:** Cross-tenant isolation tests, `StrictInt` float-rejection tests, `429`/`503` rate-limit tests, `max_body_size` `413` (normal + chunked) tests.
 
 ## Milestone 2: Idempotency, Ordered Locking & Direct Transfers (Days 9–13)
 - **Objective:** `INSERT ... ON CONFLICT` idempotency, ascending `ORDER BY id FOR UPDATE` locking, bounded `40P01`/`40001` retries, and `POST /v1/transfers`.
