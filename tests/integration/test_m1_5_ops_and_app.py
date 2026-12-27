@@ -3,13 +3,17 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from typing import Any
 
+import pytest
 import pytest_asyncio
 import redis.asyncio as aioredis
 from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from alembic import command
+from app.api.middleware import OperationalMiddleware
 from app.core.config import Settings
 from app.core.metrics import OperationalMetrics
 from app.infrastructure.cache.redis_rate_limiter import RedisTokenBucketRateLimiter
@@ -186,3 +190,82 @@ async def test_lifespan_creates_and_closes_resources(m1_5_env: dict[str, object]
         for conn in isolated_app.state.redis_client.connection_pool._available_connections
     )
     assert isolated_app.state.db_engine.pool.checkedout() == 0
+
+
+async def test_lifespan_partial_startup_failure_disposes_engine(
+    m1_5_env: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_info = m1_5_env["db_info"]
+    assert isinstance(db_info, dict)
+    test_settings = Settings(
+        database_url=str(db_info["app_async_url"]),
+        migrator_database_url=str(db_info["migrator_async_url"]),
+        redis_url="redis://127.0.0.1:6379/0",
+    )
+
+    real_engine, real_factory = create_engine_and_sessionmaker(test_settings.database_url)
+    dispose_called = False
+    original_dispose = AsyncEngine.dispose
+
+    async def tracked_dispose(self: AsyncEngine, close: bool = True) -> None:
+        nonlocal dispose_called
+        if self is real_engine:
+            dispose_called = True
+        await original_dispose(self, close=close)
+
+    monkeypatch.setattr(AsyncEngine, "dispose", tracked_dispose)
+    monkeypatch.setattr(
+        "app.main.create_engine_and_sessionmaker",
+        lambda _url: (real_engine, real_factory),
+    )
+
+    def fail_redis(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("Simulated Redis initialization failure")
+
+    monkeypatch.setattr("app.main.Redis.from_url", fail_redis)
+
+    isolated_app = create_app(settings=test_settings)
+    with pytest.raises(RuntimeError, match="Simulated Redis initialization failure"):
+        async with isolated_app.router.lifespan_context(isolated_app):
+            pass
+
+    assert dispose_called is True
+
+
+async def test_middleware_handles_client_disconnect_during_stream() -> None:
+    messages: list[dict[str, Any]] = [
+        {"type": "http.request", "body": b"partial-chunk", "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+    observed_types: list[str] = []
+
+    async def downstream_app(
+        _scope: dict[str, Any],
+        receive: Any,
+        send: Any,
+    ) -> None:
+        while True:
+            msg = await receive()
+            observed_types.append(str(msg["type"]))
+            if msg["type"] == "http.disconnect":
+                break
+        await send({"type": "http.response.start", "status": 499, "headers": []})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    sent_events: list[dict[str, Any]] = []
+
+    async def fake_receive() -> dict[str, Any]:
+        return messages.pop(0)
+
+    async def fake_send(message: dict[str, Any]) -> None:
+        sent_events.append(message)
+
+    middleware = OperationalMiddleware(downstream_app, max_bytes=1_048_576)  # type: ignore[arg-type]
+    await middleware(
+        {"type": "http", "headers": [], "app": None},
+        fake_receive,
+        fake_send,  # type: ignore[arg-type]
+    )
+    assert observed_types == ["http.request", "http.disconnect"]
+    assert sent_events[0]["status"] == 499

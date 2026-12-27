@@ -29,5 +29,7 @@
 
 ## 5. Health, Metrics & Logging
 - `GET /health`: Checks PostgreSQL (`SELECT 1`) and Redis (`PING`) -> `200` or `503`.
-- `GET /metrics`: Lightweight counters (transfers, retries, outbox pending/processing/DLQ).
+- `GET /metrics`: Aggregate, zero-label counters (`requests_total`, `rate_limited_total`, `auth_failures_total`, `payload_too_large_total`, `server_errors_total`).
+  - **Access Control:** Deployment must restrict `/metrics` to an internal network, localhost, or reverse-proxy allowlist.
+  - **Per-Process Limitation:** Counters are stored in-memory per process, reset on restart, and are not aggregated across multiple workers.
 - `structlog` JSON logs with `request_id`, `tenant_id`, and secret redaction.
