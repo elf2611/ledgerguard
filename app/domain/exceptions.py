@@ -51,3 +51,15 @@ class CannotRevokeLastAdminKeyError(DomainError):
 
 class ResourceNotFoundError(DomainError):
     """Raised when a tenant-scoped resource does not exist."""
+
+
+class RateLimitExceededError(DomainError):
+    """Raised when a tenant exceeds its token-bucket rate limit."""
+
+    def __init__(self, retry_after_seconds: int) -> None:
+        self.retry_after_seconds = max(1, retry_after_seconds)
+        super().__init__(f"Rate limit exceeded; retry after {self.retry_after_seconds}s")
+
+
+class RateLimiterUnavailableError(DomainError):
+    """Raised when the rate-limiter backend is unreachable (fail-closed)."""

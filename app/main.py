@@ -4,24 +4,36 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
+from redis.asyncio import Redis
 
 from app.api.errors import register_exception_handlers
 from app.api.v1.api_keys import router as api_keys_router
 from app.core.config import Settings
+from app.infrastructure.cache.redis_rate_limiter import RedisTokenBucketRateLimiter
 from app.infrastructure.db.session import create_engine_and_sessionmaker
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Manage AsyncEngine lifecycle across FastAPI startup and shutdown."""
+    """Manage AsyncEngine and Redis client lifecycles across FastAPI startup and shutdown."""
     settings = Settings()
     engine, session_factory = create_engine_and_sessionmaker(settings.database_url)
+    redis_client = Redis.from_url(settings.redis_url, decode_responses=False)
+    rate_limiter = RedisTokenBucketRateLimiter(
+        client=redis_client,
+        capacity=settings.rate_limit_capacity,
+        refill_per_sec=settings.rate_limit_refill_per_sec,
+        timeout_sec=settings.rate_limit_redis_timeout_sec,
+    )
     app.state.settings = settings
     app.state.db_engine = engine
     app.state.session_factory = session_factory
+    app.state.redis_client = redis_client
+    app.state.rate_limiter = rate_limiter
     try:
         yield
     finally:
+        await redis_client.aclose()
         await engine.dispose()
 
 

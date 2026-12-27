@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response, status
 
-from app.api.dependencies import get_current_api_key, get_uow
+from app.api.dependencies import get_rate_limited_api_key, get_uow
 from app.application.api_keys import CreateApiKeyUseCase, RevokeApiKeyUseCase
 from app.application.ports import UnitOfWorkPort
 from app.domain.entities import ApiKey
@@ -25,7 +25,7 @@ router = APIRouter(prefix="/v1/api-keys", tags=["api-keys"])
 async def manage_api_keys(
     body: ApiKeyActionRequest,
     response: Response,
-    actor: Annotated[ApiKey, Depends(get_current_api_key)],
+    actor: Annotated[ApiKey, Depends(get_rate_limited_api_key)],
     uow: Annotated[UnitOfWorkPort, Depends(get_uow)],
 ) -> ApiKeyCreateResponse | ApiKeyRevokeResponse:
     """Create or revoke a scoped API key for the authenticated tenant."""

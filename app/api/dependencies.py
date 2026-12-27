@@ -6,9 +6,13 @@ from fastapi import Depends, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.application.api_keys import AuthenticateApiKeyUseCase
-from app.application.ports import UnitOfWorkPort
+from app.application.ports import RateLimiterPort, UnitOfWorkPort
 from app.domain.entities import ApiKey
-from app.domain.exceptions import AuthenticationError
+from app.domain.exceptions import (
+    AuthenticationError,
+    RateLimiterUnavailableError,
+    RateLimitExceededError,
+)
 from app.infrastructure.db.uow import SqlAlchemyUnitOfWork
 
 
@@ -36,3 +40,21 @@ async def get_current_api_key(
         raise AuthenticationError("Empty Bearer API key")
 
     return await AuthenticateApiKeyUseCase(uow).execute(raw_key=raw_key)
+
+
+def get_rate_limiter(request: Request) -> RateLimiterPort:
+    limiter: RateLimiterPort | None = getattr(request.app.state, "rate_limiter", None)
+    if limiter is None:
+        raise RateLimiterUnavailableError("Rate limiter is not initialized")
+    return limiter
+
+
+async def get_rate_limited_api_key(
+    actor: Annotated[ApiKey, Depends(get_current_api_key)],
+    limiter: Annotated[RateLimiterPort, Depends(get_rate_limiter)],
+) -> ApiKey:
+    """Enforce per-tenant fail-closed Redis rate limit after API-key authentication."""
+    decision = await limiter.check_and_consume(tenant_id=actor.tenant_id)
+    if not decision.allowed:
+        raise RateLimitExceededError(decision.retry_after_seconds)
+    return actor

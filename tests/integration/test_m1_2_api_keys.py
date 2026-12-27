@@ -6,11 +6,13 @@ from collections.abc import AsyncIterator
 
 import asyncpg
 import pytest_asyncio
+import redis.asyncio as aioredis
 from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
 
 from alembic import command
 from app.core.security.api_keys import generate_api_key, hash_api_key
+from app.infrastructure.cache.redis_rate_limiter import RedisTokenBucketRateLimiter
 from app.infrastructure.db.session import create_engine_and_sessionmaker
 from app.main import app
 from tests.integration.db_harness import (
@@ -33,8 +35,16 @@ async def m1_2_app() -> AsyncIterator[dict[str, object]]:
     run_test_psql(db_info["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
 
     engine, session_factory = create_engine_and_sessionmaker(db_info["app_async_url"])
+    redis_client = aioredis.Redis.from_url("redis://127.0.0.1:6379/0", decode_responses=False)
     app.state.db_engine = engine
     app.state.session_factory = session_factory
+    app.state.redis_client = redis_client
+    app.state.rate_limiter = RedisTokenBucketRateLimiter(
+        client=redis_client,
+        capacity=100,
+        refill_per_sec=50.0,
+        key_prefix=f"lg:ratelimit:m1_2:{uuid.uuid4().hex}",
+    )
 
     tenant_a = uuid.uuid4()
     tenant_b = uuid.uuid4()
@@ -88,6 +98,7 @@ async def m1_2_app() -> AsyncIterator[dict[str, object]]:
             "admin_b_1_raw": admin_b_1.raw_key,
         }
     finally:
+        await redis_client.aclose()
         await engine.dispose()
         await drop_disposable_test_db(db_info["db_name"])
 

@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     bootstrap_tenant_id: UUID = Field(default=UUID("11111111-1111-4111-8111-111111111111"))
     bootstrap_tenant_name: str = Field(default="LedgerGuard Local Dev", min_length=1)
 
+    rate_limit_capacity: int = Field(default=100, ge=1)
+    rate_limit_refill_per_sec: float = Field(default=50.0, gt=0.0)
+    rate_limit_redis_timeout_sec: float = Field(default=1.0, gt=0.0)
+
     @field_validator("database_url", "migrator_database_url")
     @classmethod
     def validate_asyncpg_url(cls, value: str) -> str:

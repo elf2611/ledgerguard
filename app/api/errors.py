@@ -11,6 +11,8 @@ from app.domain.exceptions import (
     DomainError,
     InsufficientFundsError,
     InvalidStateTransitionError,
+    RateLimiterUnavailableError,
+    RateLimitExceededError,
     ResourceNotFoundError,
 )
 
@@ -62,6 +64,22 @@ def register_exception_handlers(app: FastAPI) -> None:
         _request: Request, exc: CurrencyMismatchError
     ) -> JSONResponse:
         return _error_response(status.HTTP_422_UNPROCESSABLE_CONTENT, "CURRENCY_MISMATCH", str(exc))
+
+    @app.exception_handler(RateLimitExceededError)
+    async def handle_rate_limit(_request: Request, exc: RateLimitExceededError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+            content={"error": {"code": "RATE_LIMITED", "message": str(exc)}},
+        )
+
+    @app.exception_handler(RateLimiterUnavailableError)
+    async def handle_rate_limiter_unavailable(
+        _request: Request, exc: RateLimiterUnavailableError
+    ) -> JSONResponse:
+        return _error_response(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "RATE_LIMITER_UNAVAILABLE", str(exc)
+        )
 
     @app.exception_handler(DomainError)
     async def handle_domain_error(_request: Request, exc: DomainError) -> JSONResponse:

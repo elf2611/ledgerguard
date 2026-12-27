@@ -1,9 +1,23 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
 from app.domain.entities import ApiKey, ApiKeyScope, Tenant
+
+
+@dataclass(frozen=True, slots=True)
+class RateLimitDecision:
+    allowed: bool
+    remaining_tokens: int
+    retry_after_seconds: int
+
+
+class RateLimiterPort(Protocol):
+    """Abstract per-tenant rate limiter port."""
+
+    async def check_and_consume(self, *, tenant_id: UUID) -> RateLimitDecision: ...
 
 
 class KeyUsageCounterPort(Protocol):
