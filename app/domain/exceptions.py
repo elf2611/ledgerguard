@@ -35,3 +35,19 @@ class UnknownKeyIdError(WebhookCipherError):
 
 class InvalidCiphertextError(WebhookCipherError):
     """Raised when ciphertext is malformed or AES-GCM authentication fails."""
+
+
+class AuthenticationError(DomainError):
+    """Raised when API-key authentication fails."""
+
+
+class AuthorizationError(DomainError):
+    """Raised when an authenticated key lacks the required scope."""
+
+
+class CannotRevokeLastAdminKeyError(DomainError):
+    """Raised when revoking an admin key would leave a tenant without an active admin key."""
+
+
+class ResourceNotFoundError(DomainError):
+    """Raised when a tenant-scoped resource does not exist."""
