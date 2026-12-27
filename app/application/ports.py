@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
-from app.domain.entities import ApiKey, ApiKeyScope, Tenant
+from app.domain.entities import Account, ApiKey, ApiKeyScope, NormalSide, StatementEntry, Tenant
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,11 +75,46 @@ class ApiKeyRepositoryPort(Protocol):
     async def revoke(self, *, tenant_id: UUID, key_id: UUID) -> ApiKey | None: ...
 
 
+class AccountRepositoryPort(Protocol):
+    """Tenant-scoped repository port for accounts and posted statement queries."""
+
+    async def create(
+        self,
+        *,
+        account_id: UUID,
+        tenant_id: UUID,
+        name: str,
+        currency: str,
+        normal_side: NormalSide,
+        allow_overdraft: bool,
+    ) -> Account: ...
+
+    async def get_by_id(self, *, tenant_id: UUID, account_id: UUID) -> Account | None: ...
+
+    async def list_posted_statement_lines(
+        self,
+        *,
+        tenant_id: UUID,
+        account_id: UUID,
+        limit: int,
+        cursor_posted_at: datetime | None,
+        cursor_line_id: UUID | None,
+    ) -> list[StatementEntry]: ...
+
+    async def compute_posted_totals(
+        self,
+        *,
+        tenant_id: UUID,
+        account_id: UUID,
+    ) -> tuple[int, int]: ...
+
+
 class UnitOfWorkPort(Protocol):
     """Abstract transactional boundary implemented by infrastructure adapters."""
 
     tenants: TenantRepositoryPort
     api_keys: ApiKeyRepositoryPort
+    accounts: AccountRepositoryPort
 
     async def __aenter__(self) -> UnitOfWorkPort: ...
 

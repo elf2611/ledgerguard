@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException
 from redis.asyncio import Redis
 
 from app.api.errors import register_exception_handlers
+from app.api.v1.accounts import router as accounts_router
 from app.api.v1.api_keys import router as api_keys_router
 from app.core.config import Settings
 from app.infrastructure.cache.redis_rate_limiter import RedisTokenBucketRateLimiter
@@ -40,6 +41,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="LedgerGuard", max_body_size=1_048_576, lifespan=lifespan)
 register_exception_handlers(app)
 app.include_router(api_keys_router)
+app.include_router(accounts_router)
 
 
 @app.get("/health")

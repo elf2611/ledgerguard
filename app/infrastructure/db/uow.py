@@ -3,10 +3,12 @@ from __future__ import annotations
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.application.ports import (
+    AccountRepositoryPort,
     ApiKeyRepositoryPort,
     TenantRepositoryPort,
     UnitOfWorkPort,
 )
+from app.infrastructure.db.repositories.accounts import SqlAlchemyAccountRepository
 from app.infrastructure.db.repositories.api_keys import SqlAlchemyApiKeyRepository
 from app.infrastructure.db.repositories.tenants import SqlAlchemyTenantRepository
 
@@ -19,11 +21,13 @@ class SqlAlchemyUnitOfWork:
         self._session: AsyncSession | None = None
         self.tenants: TenantRepositoryPort
         self.api_keys: ApiKeyRepositoryPort
+        self.accounts: AccountRepositoryPort
 
     async def __aenter__(self) -> UnitOfWorkPort:
         self._session = self._session_factory()
         self.tenants = SqlAlchemyTenantRepository(self._session)
         self.api_keys = SqlAlchemyApiKeyRepository(self._session)
+        self.accounts = SqlAlchemyAccountRepository(self._session)
         return self
 
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:

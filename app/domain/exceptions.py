@@ -63,3 +63,7 @@ class RateLimitExceededError(DomainError):
 
 class RateLimiterUnavailableError(DomainError):
     """Raised when the rate-limiter backend is unreachable (fail-closed)."""
+
+
+class InvalidPaginationCursorError(DomainError):
+    """Raised when a statement pagination cursor is malformed."""

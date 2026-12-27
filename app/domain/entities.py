@@ -53,3 +53,29 @@ class Account:
     @property
     def available_minor(self) -> int:
         return self.balance_minor - self.held_minor
+
+
+@dataclass(frozen=True, slots=True)
+class StatementEntry:
+    """Pure domain representation of a posted journal line on an account statement."""
+
+    line_id: UUID
+    entry_id: UUID
+    posted_at: datetime
+    reference_type: str
+    reference_id: UUID
+    currency: str
+    debit_minor: int
+    credit_minor: int
+
+
+def compute_normal_balance(
+    *,
+    normal_side: NormalSide,
+    total_credits: int,
+    total_debits: int,
+) -> int:
+    """Compute account balance according to its normal accounting side."""
+    if normal_side == "CREDIT":
+        return total_credits - total_debits
+    return total_debits - total_credits
