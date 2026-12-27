@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.application.ports import (
@@ -39,6 +40,13 @@ class SqlAlchemyUnitOfWork:
         finally:
             await self._session.close()
             self._session = None
+
+    async def begin_repeatable_read_readonly(self) -> None:
+        if self._session is None:
+            raise RuntimeError("UnitOfWork session is not active")
+        await self._session.execute(
+            text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        )
 
     async def commit(self) -> None:
         if self._session is None:

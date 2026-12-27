@@ -71,6 +71,7 @@ async def m1_3_env() -> AsyncIterator[dict[str, object]]:
         yield {
             "session_factory": session_factory,
             "redis_client": redis_client,
+            "tenant_a": tenant_a,
             "admin_a_raw": admin_a.raw_key,
             "admin_b_raw": admin_b.raw_key,
         }
@@ -199,3 +200,62 @@ async def test_rate_limit_fail_closed_on_redis_outage(m1_3_env: dict[str, object
             assert resp.status_code == 503
     finally:
         await bad_redis.aclose()
+
+
+async def test_rate_limit_key_has_positive_ttl(m1_3_env: dict[str, object]) -> None:
+    redis_client = m1_3_env["redis_client"]
+    assert isinstance(redis_client, aioredis.Redis)
+    prefix = f"lg:rl:ttl:{uuid.uuid4().hex}"
+    app.state.session_factory = m1_3_env["session_factory"]
+    app.state.rate_limiter = RedisTokenBucketRateLimiter(
+        client=redis_client,
+        capacity=100,
+        refill_per_sec=50.0,
+        key_prefix=prefix,
+    )
+
+    headers_a = {"Authorization": f"Bearer {m1_3_env['admin_a_raw']}"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.post(
+            "/v1/api-keys", json={"action": "create", "scope": "read_write"}, headers=headers_a
+        )
+        assert resp.status_code == 201
+
+    ttl = await redis_client.ttl(f"{prefix}:{m1_3_env['tenant_a']}")
+    assert ttl > 0
+
+
+async def test_rate_limit_uninitialized_state_returns_503(m1_3_env: dict[str, object]) -> None:
+    app.state.session_factory = m1_3_env["session_factory"]
+    app.state.rate_limiter = None
+    headers_a = {"Authorization": f"Bearer {m1_3_env['admin_a_raw']}"}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.post(
+            "/v1/api-keys", json={"action": "create", "scope": "read_write"}, headers=headers_a
+        )
+        assert resp.status_code == 503
+
+
+class _SlowRedisClient:
+    async def evalsha(self, *_args: object, **_kwargs: object) -> list[int]:
+        await asyncio.sleep(0.3)
+        return [1, 99, 0]
+
+
+async def test_rate_limit_timeout_returns_503(m1_3_env: dict[str, object]) -> None:
+    app.state.session_factory = m1_3_env["session_factory"]
+    app.state.rate_limiter = RedisTokenBucketRateLimiter(
+        client=_SlowRedisClient(),  # type: ignore[arg-type]
+        capacity=5,
+        refill_per_sec=10.0,
+        timeout_sec=0.05,
+        key_prefix=f"lg:rl:timeout:{uuid.uuid4().hex}",
+    )
+    headers_a = {"Authorization": f"Bearer {m1_3_env['admin_a_raw']}"}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.post(
+            "/v1/api-keys", json={"action": "create", "scope": "read_write"}, headers=headers_a
+        )
+        assert resp.status_code == 503

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -310,3 +311,196 @@ async def test_account_statement_cross_tenant_isolation_and_bad_cursor(
             headers=headers_a,
         )
         assert bad_cursor.status_code == 400
+
+
+async def test_statement_same_posted_at_tie_breaker_and_limit_bounds(
+    m1_4_env: dict[str, object],
+) -> None:
+    db_info = m1_4_env["db_info"]
+    assert isinstance(db_info, dict)
+    tenant_a = m1_4_env["tenant_a"]
+    assert isinstance(tenant_a, uuid.UUID)
+    headers_a = {"Authorization": f"Bearer {m1_4_env['rw_a_raw']}"}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        wallet = (
+            await client.post(
+                "/v1/accounts",
+                json={"name": "Tie Wallet", "currency": "INR", "normal_side": "CREDIT"},
+                headers=headers_a,
+            )
+        ).json()
+        clearing = (
+            await client.post(
+                "/v1/accounts",
+                json={
+                    "name": "Tie Clearing",
+                    "currency": "INR",
+                    "normal_side": "DEBIT",
+                    "allow_overdraft": True,
+                },
+                headers=headers_a,
+            )
+        ).json()
+
+    # Single journal entry with 3 lines on the same account -> identical posted_at timestamp
+    app_conn = await asyncpg.connect(db_info["app_dsn"])
+    try:
+        lines = [
+            {"account_id": wallet["id"], "debit_minor": 0, "credit_minor": 100},
+            {"account_id": wallet["id"], "debit_minor": 0, "credit_minor": 200},
+            {"account_id": wallet["id"], "debit_minor": 0, "credit_minor": 300},
+            {"account_id": clearing["id"], "debit_minor": 600, "credit_minor": 0},
+        ]
+        await app_conn.execute(
+            "SELECT ledgerguard.post_journal($1, 'INR', 'TRANSFER', $2, $3::jsonb)",
+            tenant_a,
+            uuid.uuid4(),
+            json.dumps(lines),
+        )
+    finally:
+        await app_conn.close()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        seen_line_ids: list[str] = []
+        cursor: str | None = None
+        for page_idx in range(3):
+            url = f"/v1/accounts/{wallet['id']}/statement?limit=1"
+            if cursor is not None:
+                url = f"{url}&cursor={cursor}"
+            resp = await client.get(url, headers=headers_a)
+            assert resp.status_code == 200
+            data = resp.json()
+            assert len(data["entries"]) == 1
+            seen_line_ids.append(data["entries"][0]["line_id"])
+            cursor = data["next_cursor"]
+            if page_idx < 2:
+                assert cursor is not None
+            else:
+                assert cursor is None
+
+        # Strictly descending UUID tie-breaker with zero duplicates or skips
+        assert len(set(seen_line_ids)) == 3
+        assert seen_line_ids == sorted(seen_line_ids, reverse=True)
+
+        # Limit bounds validation
+        assert (
+            await client.get(f"/v1/accounts/{wallet['id']}/statement?limit=0", headers=headers_a)
+        ).status_code == 422
+        assert (
+            await client.get(f"/v1/accounts/{wallet['id']}/statement?limit=201", headers=headers_a)
+        ).status_code == 422
+
+        # Naive timestamp cursor rejected with 400
+        naive_cursor = base64.urlsafe_b64encode(
+            json.dumps({"p": "2026-01-01T00:00:00", "id": str(uuid.uuid4())}).encode("utf-8")
+        ).decode("ascii")
+        assert (
+            await client.get(
+                f"/v1/accounts/{wallet['id']}/statement?cursor={naive_cursor}",
+                headers=headers_a,
+            )
+        ).status_code == 400
+
+
+async def test_statement_concurrent_posting_snapshot_consistency_and_overdraft_held(
+    m1_4_env: dict[str, object],
+) -> None:
+    db_info = m1_4_env["db_info"]
+    assert isinstance(db_info, dict)
+    tenant_a = m1_4_env["tenant_a"]
+    assert isinstance(tenant_a, uuid.UUID)
+    headers_a = {"Authorization": f"Bearer {m1_4_env['rw_a_raw']}"}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        wallet = (
+            await client.post(
+                "/v1/accounts",
+                json={
+                    "name": "Concurrent Wallet",
+                    "currency": "INR",
+                    "normal_side": "CREDIT",
+                    "allow_overdraft": True,
+                },
+                headers=headers_a,
+            )
+        ).json()
+        clearing = (
+            await client.post(
+                "/v1/accounts",
+                json={
+                    "name": "Concurrent Clearing",
+                    "currency": "INR",
+                    "normal_side": "DEBIT",
+                    "allow_overdraft": True,
+                },
+                headers=headers_a,
+            )
+        ).json()
+
+    async def writer_task() -> None:
+        conn = await asyncpg.connect(db_info["app_dsn"])
+        try:
+            for _ in range(10):
+                lines = [
+                    {"account_id": wallet["id"], "debit_minor": 0, "credit_minor": 50},
+                    {"account_id": clearing["id"], "debit_minor": 50, "credit_minor": 0},
+                ]
+                await conn.execute(
+                    "SELECT ledgerguard.post_journal($1, 'INR', 'TRANSFER', $2, $3::jsonb)",
+                    tenant_a,
+                    uuid.uuid4(),
+                    json.dumps(lines),
+                )
+        finally:
+            await conn.close()
+
+    async def reader_task() -> None:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            for _ in range(10):
+                resp = await client.get(
+                    f"/v1/accounts/{wallet['id']}/statement?limit=5", headers=headers_a
+                )
+                assert resp.status_code == 200
+                body = resp.json()
+                assert body["reconciled"] is True
+                assert body["computed_balance_minor"] == body["account"]["balance_minor"]
+
+    await asyncio.gather(writer_task(), reader_task(), reader_task())
+
+    # Overdraft negative balance + held_minor -> available_minor = balance_minor - held_minor
+    app_conn = await asyncpg.connect(db_info["app_dsn"])
+    try:
+        # Drain 500 + 200 = 700 on a 500 balance -> -200 overdraft balance
+        await app_conn.execute(
+            "SELECT ledgerguard.post_journal($1, 'INR', 'TRANSFER', $2, $3::jsonb)",
+            tenant_a,
+            uuid.uuid4(),
+            json.dumps(
+                [
+                    {"account_id": wallet["id"], "debit_minor": 700, "credit_minor": 0},
+                    {"account_id": clearing["id"], "debit_minor": 0, "credit_minor": 700},
+                ]
+            ),
+        )
+    finally:
+        await app_conn.close()
+
+    mig = await asyncpg.connect(db_info["migrator_dsn"])
+    try:
+        await mig.execute(
+            "UPDATE ledgerguard.accounts SET held_minor = 75 WHERE id = $1",
+            uuid.UUID(wallet["id"]),
+        )
+    finally:
+        await mig.close()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        stmt_resp = await client.get(f"/v1/accounts/{wallet['id']}/statement", headers=headers_a)
+        assert stmt_resp.status_code == 200
+        stmt = stmt_resp.json()
+        assert stmt["account"]["balance_minor"] == -200
+        assert stmt["account"]["held_minor"] == 75
+        assert stmt["account"]["available_minor"] == -275
+        assert stmt["computed_balance_minor"] == -200
+        assert stmt["reconciled"] is True

@@ -46,6 +46,8 @@ def decode_statement_cursor(cursor: str) -> tuple[datetime, UUID]:
         if not isinstance(data, dict) or "p" not in data or "id" not in data:
             raise ValueError("Missing cursor keys")
         posted_at = datetime.fromisoformat(str(data["p"]))
+        if posted_at.tzinfo is None or posted_at.utcoffset() is None:
+            raise ValueError("Cursor timestamp must be timezone-aware")
         line_id = UUID(str(data["id"]))
         return posted_at, line_id
     except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -106,6 +108,7 @@ class GetAccountStatementUseCase:
             cursor_posted_at, cursor_line_id = decode_statement_cursor(cursor)
 
         async with self._uow:
+            await self._uow.begin_repeatable_read_readonly()
             account = await self._uow.accounts.get_by_id(
                 tenant_id=actor.tenant_id,
                 account_id=account_id,
