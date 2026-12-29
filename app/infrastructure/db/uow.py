@@ -32,8 +32,14 @@ def raise_if_transient_concurrency_error(exc: BaseException) -> None:
 class SqlAlchemyUnitOfWork:
     """Async SQLAlchemy implementation of UnitOfWorkPort."""
 
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        idempotency_lock_timeout_ms: int = 200,
+    ) -> None:
         self._session_factory = session_factory
+        self._idempotency_lock_timeout_ms = idempotency_lock_timeout_ms
         self._session: AsyncSession | None = None
         self.tenants: TenantRepositoryPort
         self.api_keys: ApiKeyRepositoryPort
@@ -42,10 +48,16 @@ class SqlAlchemyUnitOfWork:
         self.ledger: LedgerRepositoryPort
 
     async def __aenter__(self) -> UnitOfWorkPort:
+        from app.infrastructure.db.repositories.idempotency import SqlAlchemyIdempotencyRepository
+
         self._session = self._session_factory()
         self.tenants = SqlAlchemyTenantRepository(self._session)
         self.api_keys = SqlAlchemyApiKeyRepository(self._session)
         self.accounts = SqlAlchemyAccountRepository(self._session)
+        self.idempotency = SqlAlchemyIdempotencyRepository(
+            self._session,
+            lock_timeout_ms=self._idempotency_lock_timeout_ms,
+        )
         return self
 
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
