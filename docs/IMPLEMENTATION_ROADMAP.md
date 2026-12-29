@@ -15,8 +15,8 @@
 - **Verification:** Cross-tenant isolation tests, `StrictInt` float-rejection tests, `429`/`503` rate-limit tests, `max_body_size` `413` (normal + chunked) tests.
 
 ## Milestone 2: Idempotency, Ordered Locking & Direct Transfers (Days 9–13)
-- **Objective:** `INSERT ... ON CONFLICT` idempotency, ascending `ORDER BY id FOR UPDATE` locking, bounded `40P01`/`40001` retries, and `POST /v1/transfers`.
-- **Verification:** Concurrency invariant tests (opposite pairs + duplicate keys), `409` hash-mismatch and `IN_PROGRESS` `Retry-After` tests.
+- **Slices (`M2.1`–`M2.5`):** Domain transfer rules & canonical hashing (`M2.1`); bounded `40P01`/`40001` retry policy & UoW extensions (`M2.2`); single-TX `INSERT ... ON CONFLICT` idempotency with scoped `200ms` `lock_timeout` (`M2.3`); ascending `ORDER BY id FOR UPDATE` locking & `post_journal()` ledger repo (`M2.4`); `POST /v1/transfers` API, error mapping, metrics & E2E concurrency suite (`M2.5`). See [M2_IMPLEMENTATION_PLAN.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/M2_IMPLEMENTATION_PLAN.md).
+- **Verification:** Concurrency invariant tests (opposite pairs, balance contention, duplicate keys), `409` hash-mismatch and `IN_PROGRESS` `Retry-After`, `40P01`/`40001` retry & `503` exhaustion tests.
 
 ## Milestone 3: Two-Leg Payment-Chain FSM (Days 14–18)
 - **Objective:** `POST /v1/payment-chains`, `/{id}/authorize` (holds + `FAILED` on insufficient funds), `/{id}/capture`, `/{id}/reverse`.

@@ -22,8 +22,8 @@ All critical architectural, schema, security, and governance decisions not settl
 - **Recommended Solution:** Hybrid `BEFORE` immutability triggers + `BEFORE INSERT` late-line check + `BEFORE UPDATE` balanced-lines seal check + `AFTER INSERT OR UPDATE ... DEFERRABLE INITIALLY DEFERRED` unposted-draft guard.
 
 ### OQ-004: Idempotency `IN_PROGRESS` Transaction Visibility & `lock_timeout` Scope
-- **Classification:** Critical | **Status:** `PROPOSED — AWAITING HUMAN APPROVAL`
-- **Recommended Solution:** Single-transaction `INSERT ... ON CONFLICT DO NOTHING` with `SET LOCAL lock_timeout = '200ms'` scoped **strictly** to idempotency key acquisition, immediately reset (`SET LOCAL lock_timeout = '0'`) before account locking. Only `55P03` during key acquisition maps to `ROLLBACK` + `409 Retry-After: 1`. Uncommitted `IN_PROGRESS` rows are hidden by MVCC; crashed writers roll back automatically.
+- **Classification:** Critical | **Status:** `APPROVED`
+- **Approved Solution:** Single-transaction `INSERT ... ON CONFLICT DO NOTHING` with `SET LOCAL lock_timeout = '200ms'` scoped **strictly** to idempotency key acquisition, immediately reset (`SET LOCAL lock_timeout = '0'`) before account locking. Only `55P03` during key acquisition maps to `ROLLBACK` + `409 Retry-After: 1`. Uncommitted `IN_PROGRESS` rows are hidden by MVCC; crashed writers roll back automatically. `request_hash` includes `(method, route_template, canonical_json_body)` and `40P01`/`40001` retries restart from idempotency acquisition after full rollback.
 
 ### OQ-005: Webhook SSRF Protection Depth & `trust_env=False`
 - **Classification:** Critical | **Status:** `PROPOSED — AWAITING HUMAN APPROVAL`

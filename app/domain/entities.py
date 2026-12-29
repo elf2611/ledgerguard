@@ -2,11 +2,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
+
+from app.domain.exceptions import InvalidTransferAmountError
+
+MAX_BIGINT_MINOR: int = (1 << 63) - 1  # 9,223,372,036,854,775,807
+MIN_BIGINT_MINOR: int = -(1 << 63)  # -9,223,372,036,854,775,808
 
 NormalSide = Literal["CREDIT", "DEBIT"]
 ApiKeyScope = Literal["read_write", "admin"]
+IdempotencyStatus = Literal["IN_PROGRESS", "COMPLETED"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +73,56 @@ class StatementEntry:
     currency: str
     debit_minor: int
     credit_minor: int
+
+
+@dataclass(frozen=True, slots=True)
+class IdempotencyRecord:
+    """Pure domain representation of a tenant-scoped idempotency record."""
+
+    id: UUID
+    tenant_id: UUID
+    key: str
+    request_hash: str
+    status: IdempotencyStatus
+    response_status: int | None
+    response_body: dict[str, Any] | None
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class JournalLineSpec:
+    """Single-sided integer minor-unit journal line specification for posting."""
+
+    account_id: UUID
+    debit_minor: int
+    credit_minor: int
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.debit_minor, bool)
+            or isinstance(self.credit_minor, bool)
+            or not isinstance(self.debit_minor, int)
+            or not isinstance(self.credit_minor, int)
+        ):
+            raise InvalidTransferAmountError("Journal line amounts must be integers, not booleans")
+        if self.debit_minor > MAX_BIGINT_MINOR or self.credit_minor > MAX_BIGINT_MINOR:
+            raise InvalidTransferAmountError(
+                f"Journal line amount exceeds PostgreSQL BIGINT maximum ({MAX_BIGINT_MINOR})"
+            )
+        if not (
+            (self.debit_minor > 0 and self.credit_minor == 0)
+            or (self.credit_minor > 0 and self.debit_minor == 0)
+        ):
+            raise InvalidTransferAmountError("Journal line must have strictly one positive side")
+
+
+@dataclass(frozen=True, slots=True)
+class TransferResult:
+    """Result of executing or replaying a direct transfer."""
+
+    journal_entry_id: UUID
+    status: Literal["POSTED"] = "POSTED"
+    replayed: bool = False
 
 
 def compute_normal_balance(
