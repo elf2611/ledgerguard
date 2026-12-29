@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.retry import extract_pg_sqlstate
 from app.domain.entities import IdempotencyRecord, IdempotencyStatus
 from app.domain.exceptions import IdempotencyInProgressError
-from app.infrastructure.db.uow import raise_if_transient_concurrency_error
+from app.infrastructure.db.errors import raise_if_transient_concurrency_error
 
 LOCK_NOT_AVAILABLE_SQLSTATE = "55P03"
 DEFAULT_IDEMPOTENCY_LOCK_TIMEOUT_MS = 200

@@ -5,10 +5,15 @@ from datetime import datetime
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import Row, text
+from sqlalchemy import Row, bindparam, text
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.entities import Account, NormalSide, StatementEntry
+from app.domain.transfers import ordered_account_ids
+from app.infrastructure.db.errors import raise_if_transient_concurrency_error
 
 
 def _row_to_account(row: Row[Any]) -> Account:
@@ -98,8 +103,29 @@ class SqlAlchemyAccountRepository:
         tenant_id: UUID,
         account_ids: Sequence[UUID],
     ) -> list[Account]:
-        """Lock tenant-scoped account rows in ascending UUID order (implemented in M2.4)."""
-        raise NotImplementedError("Ordered account locking is implemented in M2.4")
+        """Lock tenant-scoped accounts in ascending UUID order via SECURITY DEFINER helper."""
+        sorted_ids = ordered_account_ids(account_ids)
+        if not sorted_ids:
+            return []
+
+        stmt = text(
+            "SELECT id, tenant_id, currency, normal_side, name, "
+            "balance_minor, held_minor, allow_overdraft, created_at "
+            "FROM ledgerguard.lock_accounts_for_transfer(:tid, :ids)"
+        ).bindparams(bindparam("ids", type_=ARRAY(PG_UUID(as_uuid=True))))
+
+        try:
+            rows = (
+                await self._session.execute(
+                    stmt,
+                    {"tid": tenant_id, "ids": sorted_ids},
+                )
+            ).fetchall()
+        except DBAPIError as exc:
+            raise_if_transient_concurrency_error(exc)
+            raise
+
+        return [_row_to_account(row) for row in rows]
 
     async def list_posted_statement_lines(
         self,

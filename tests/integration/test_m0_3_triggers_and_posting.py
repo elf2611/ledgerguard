@@ -99,9 +99,12 @@ async def test_m03_migration_downgrade_upgrade_and_handoff_privileges(
         )
         assert "ledgerguard_app=X/ledgerguard_definer" in acl_items
         app_exec = await conn.fetchval(
-            "SELECT has_function_privilege('ledgerguard_app', "
-            "'ledgerguard.post_journal(uuid, character, text, uuid, jsonb, text, jsonb)', "
-            "'EXECUTE')"
+            """
+            SELECT has_function_privilege('ledgerguard_app', p.oid, 'EXECUTE')
+            FROM pg_proc p
+            JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'ledgerguard' AND p.proname = 'post_journal'
+            """
         )
         assert app_exec is True
     finally:

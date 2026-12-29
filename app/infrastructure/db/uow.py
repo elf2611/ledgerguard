@@ -12,21 +12,12 @@ from app.application.ports import (
     TenantRepositoryPort,
     UnitOfWorkPort,
 )
-from app.application.retry import extract_pg_sqlstate, is_retryable_sqlstate
-from app.domain.exceptions import TransientConcurrencyError
+from app.infrastructure.db.errors import (
+    raise_if_transient_concurrency_error as raise_if_transient_concurrency_error,
+)
 from app.infrastructure.db.repositories.accounts import SqlAlchemyAccountRepository
 from app.infrastructure.db.repositories.api_keys import SqlAlchemyApiKeyRepository
 from app.infrastructure.db.repositories.tenants import SqlAlchemyTenantRepository
-
-
-def raise_if_transient_concurrency_error(exc: BaseException) -> None:
-    """Translate retryable PostgreSQL concurrency DB errors into TransientConcurrencyError.
-
-    Delegates SQLSTATE extraction and classification to app.application.retry (M2.2 core).
-    """
-    sqlstate = extract_pg_sqlstate(exc)
-    if sqlstate is not None and is_retryable_sqlstate(sqlstate):
-        raise TransientConcurrencyError(sqlstate=sqlstate) from exc
 
 
 class SqlAlchemyUnitOfWork:
@@ -49,6 +40,7 @@ class SqlAlchemyUnitOfWork:
 
     async def __aenter__(self) -> UnitOfWorkPort:
         from app.infrastructure.db.repositories.idempotency import SqlAlchemyIdempotencyRepository
+        from app.infrastructure.db.repositories.ledger import SqlAlchemyLedgerRepository
 
         self._session = self._session_factory()
         self.tenants = SqlAlchemyTenantRepository(self._session)
@@ -58,6 +50,7 @@ class SqlAlchemyUnitOfWork:
             self._session,
             lock_timeout_ms=self._idempotency_lock_timeout_ms,
         )
+        self.ledger = SqlAlchemyLedgerRepository(self._session)
         return self
 
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
