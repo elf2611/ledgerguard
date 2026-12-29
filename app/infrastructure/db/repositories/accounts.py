@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, cast
 from uuid import UUID
@@ -90,6 +91,15 @@ class SqlAlchemyAccountRepository:
         if row is None:
             return None
         return _row_to_account(row)
+
+    async def lock_accounts_by_ids(
+        self,
+        *,
+        tenant_id: UUID,
+        account_ids: Sequence[UUID],
+    ) -> list[Account]:
+        """Lock tenant-scoped account rows in ascending UUID order (implemented in M2.4)."""
+        raise NotImplementedError("Ordered account locking is implemented in M2.4")
 
     async def list_posted_statement_lines(
         self,

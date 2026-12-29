@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     rate_limit_refill_per_sec: float = Field(default=50.0, gt=0.0)
     rate_limit_redis_timeout_sec: float = Field(default=1.0, gt=0.0)
 
+    db_retry_max_attempts: int = Field(default=5, ge=1)
+    db_retry_base_delay_ms: int = Field(default=10, ge=1)
+    db_retry_max_delay_ms: int = Field(default=200, ge=1)
+    idempotency_lock_timeout_ms: int = Field(default=200, ge=1)
+
     @field_validator("database_url", "migrator_database_url")
     @classmethod
     def validate_asyncpg_url(cls, value: str) -> str:

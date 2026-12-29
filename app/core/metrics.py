@@ -12,6 +12,8 @@ class OperationalMetrics:
     auth_failures_total: int = 0
     payload_too_large_total: int = 0
     server_errors_total: int = 0
+    db_retries_total: int = 0
+    transfers_total: int = 0
 
     def record_status(self, status_code: int) -> None:
         self.requests_total += 1
@@ -23,6 +25,12 @@ class OperationalMetrics:
             self.payload_too_large_total += 1
         elif status_code >= 500:
             self.server_errors_total += 1
+
+    def record_db_retry(self) -> None:
+        self.db_retries_total += 1
+
+    def record_transfer(self) -> None:
+        self.transfers_total += 1
 
     def render_prometheus(self) -> str:
         lines = [
@@ -41,5 +49,11 @@ class OperationalMetrics:
             "# HELP ledgerguard_server_errors_total Total HTTP 5xx server error responses.",
             "# TYPE ledgerguard_server_errors_total counter",
             f"ledgerguard_server_errors_total {self.server_errors_total}",
+            "# HELP ledgerguard_db_retries_total Total 40P01/40001 DB concurrency retries.",
+            "# TYPE ledgerguard_db_retries_total counter",
+            f"ledgerguard_db_retries_total {self.db_retries_total}",
+            "# HELP ledgerguard_transfers_total Total direct transfers posted.",
+            "# TYPE ledgerguard_transfers_total counter",
+            f"ledgerguard_transfers_total {self.transfers_total}",
         ]
         return "\n".join(lines) + "\n"

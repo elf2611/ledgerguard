@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID
 
-from app.domain.entities import Account, ApiKey, ApiKeyScope, NormalSide, StatementEntry, Tenant
+from app.domain.entities import (
+    Account,
+    ApiKey,
+    ApiKeyScope,
+    IdempotencyRecord,
+    JournalLineSpec,
+    NormalSide,
+    StatementEntry,
+    Tenant,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +101,13 @@ class AccountRepositoryPort(Protocol):
 
     async def get_by_id(self, *, tenant_id: UUID, account_id: UUID) -> Account | None: ...
 
+    async def lock_accounts_by_ids(
+        self,
+        *,
+        tenant_id: UUID,
+        account_ids: Sequence[UUID],
+    ) -> list[Account]: ...
+
     async def list_posted_statement_lines(
         self,
         *,
@@ -109,18 +126,68 @@ class AccountRepositoryPort(Protocol):
     ) -> tuple[int, int]: ...
 
 
+class IdempotencyRepositoryPort(Protocol):
+    """Tenant-scoped repository port for single-transaction idempotency records."""
+
+    async def acquire(
+        self,
+        *,
+        record_id: UUID,
+        tenant_id: UUID,
+        key: str,
+        request_hash: str,
+    ) -> bool: ...
+
+    async def get_by_key(
+        self,
+        *,
+        tenant_id: UUID,
+        key: str,
+    ) -> IdempotencyRecord | None: ...
+
+    async def complete(
+        self,
+        *,
+        tenant_id: UUID,
+        key: str,
+        response_status: int,
+        response_body: dict[str, Any],
+    ) -> None: ...
+
+
+class LedgerRepositoryPort(Protocol):
+    """Repository port wrapping SECURITY DEFINER ledgerguard.post_journal(...)."""
+
+    async def post_journal(
+        self,
+        *,
+        tenant_id: UUID,
+        currency: str,
+        reference_type: str,
+        reference_id: UUID,
+        lines: Sequence[JournalLineSpec],
+        external_reference: str | None = None,
+        outbox_event_type: str | None = None,
+        outbox_payload: dict[str, Any] | None = None,
+    ) -> UUID: ...
+
+
 class UnitOfWorkPort(Protocol):
     """Abstract transactional boundary implemented by infrastructure adapters."""
 
     tenants: TenantRepositoryPort
     api_keys: ApiKeyRepositoryPort
     accounts: AccountRepositoryPort
+    idempotency: IdempotencyRepositoryPort
+    ledger: LedgerRepositoryPort
 
     async def __aenter__(self) -> UnitOfWorkPort: ...
 
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None: ...
 
     async def begin_repeatable_read_readonly(self) -> None: ...
+
+    async def set_local_lock_timeout(self, timeout_ms: int) -> None: ...
 
     async def commit(self) -> None: ...
 
