@@ -91,10 +91,11 @@ flowchart LR
   - `app/application/retry.py`: Bounded retry runner catching **only** `TransientConcurrencyError` (mapped by infrastructure strictly from SQLSTATE `40P01` and `40001`).
   - `app/application/transfers.py`: `CreateTransferUseCase` orchestrating retry -> idempotency acquire -> ordered lock -> domain validation -> `post_journal()` -> idempotency complete -> commit.
 - **`app/infrastructure/db/` (PostgreSQL Adapters):**
-  - `repositories/idempotency.py`: `INSERT ... ON CONFLICT (tenant_id, key) DO NOTHING RETURNING id`, `SELECT` existing record, `UPDATE` to `COMPLETED`, translating `55P03` **exclusively** on acquire into `IdempotencyInProgressError`.
-  - `repositories/accounts.py`: `lock_accounts_by_ids` using `WHERE tenant_id = :tid AND id = ANY(:ids) ORDER BY id FOR UPDATE`.
-  - `repositories/ledger.py`: Calls `SELECT ledgerguard.post_journal(...)` and maps PostgreSQL SQLSTATEs (`P0001` -> `InsufficientFundsError`, `22023` -> `DomainError`, `P0002` -> `ResourceNotFoundError`, `40P01`/`40001` -> `TransientConcurrencyError`).
-  - `uow.py`: Adds `set_local_lock_timeout(timeout_ms: int)` (`SET LOCAL lock_timeout = '200ms'` / `'0'`), wires `idempotency` and `ledger` repositories, translates `40P01`/`40001` on `commit()` or repository calls into `TransientConcurrencyError`.
+  - `repositories/idempotency.py`: `INSERT ... ON CONFLICT (tenant_id, key) DO NOTHING RETURNING id` using `uow.set_local_lock_timeout(200)` / `(0)`, `SELECT` existing record, `UPDATE` to `COMPLETED`, translating `55P03` **exclusively** on acquire into `IdempotencyInProgressError`.
+  - `repositories/accounts.py`: `lock_accounts_by_ids` invokes `SECURITY DEFINER` `ledgerguard.lock_accounts_for_transfer(:tid, :ids)` (preserving zero `UPDATE` privilege on `accounts` for `ledgerguard_app`).
+  - `repositories/ledger.py`: Calls `SELECT ledgerguard.post_journal(...)` and maps PostgreSQL SQLSTATEs (`P0001` -> `InsufficientFundsError`, `22003` -> `InvalidTransferAmountError`, `22023` -> `DomainError`, `P0002` -> `ResourceNotFoundError`, `40P01`/`40001` -> `TransientConcurrencyError`).
+  - `repositories/tenants.py`: `lock_tenant` uses `FOR NO KEY UPDATE` so concurrent admin-key revocations remain serialized without blocking `FOR KEY SHARE` FK inserts on `idempotency_keys`.
+  - `uow.py`: Centralizes `set_local_lock_timeout(timeout_ms: int)` (`SET LOCAL lock_timeout = '200ms'` / `'0'`), wires `idempotency` and `ledger` repositories, translates `40P01`/`40001` on `commit()` into `TransientConcurrencyError`.
 - **`app/api/` & `app/schemas/`:**
   - `app/schemas/transfer.py`: Strict Pydantic v2 `TransferCreateRequest` (`StrictInt` `amount_minor > 0`, `extra="forbid"`) and `TransferResponse` (`journal_entry_id: UUID`, `status: Literal["POSTED"]`).
   - `app/api/v1/transfers.py`: `POST /v1/transfers` requiring `Idempotency-Key` header and `get_rate_limited_api_key`.
@@ -165,12 +166,13 @@ Per approved **Decision D-1 (Option B)**, **migration `004_journal_external_refe
 6. **Immutability Trigger Alignment:** Update `fn_journal_entries_immutability()` so `NEW.external_reference IS DISTINCT FROM OLD.external_reference` is also blocked during draft-to-posted sealing.
 7. **SQLAlchemy Model Sync:** Add `external_reference: Mapped[str | None] = mapped_column(Text, nullable=True)` to `JournalEntry` in `app/infrastructure/db/models.py` and keep `downgrade()` symmetric (recreating the 7-argument function and dropping the column cleanly).
 
-### Transactional Outbox Event Payload (`transfer.posted`, Approved Decision D-3)
-`POST /v1/transfers` passes `p_outbox_event_type = 'transfer.posted'` and a versioned JSON payload to `ledgerguard.post_journal(...)`:
+### Transactional Outbox Event Payload (`transfer.posted`, Approved Decision D-3 + Hardening F-02)
+`POST /v1/transfers` passes `p_outbox_event_type = 'transfer.posted'` and a versioned JSON payload to `ledgerguard.post_journal(...)`, which authoritatively merges the server-generated `journal_entry_id` inside the database function (`p_outbox_payload || jsonb_build_object('journal_entry_id', v_entry_id::TEXT)`):
 ```json
 {
   "schema_version": 1,
   "event_type": "transfer.posted",
+  "journal_entry_id": "<server-generated entry uuid>",
   "transfer_id": "<reference_id uuid>",
   "from_account_id": "<uuid>",
   "to_account_id": "<uuid>",
@@ -179,7 +181,7 @@ Per approved **Decision D-1 (Option B)**, **migration `004_journal_external_refe
   "external_reference": "inv-123"
 }
 ```
-*(Written atomically in the same DB transaction as `journal_entries`, `journal_lines`, `accounts.balance_minor`, and `idempotency_keys`.)*
+*(Written atomically in the same DB transaction as `journal_entries`, `journal_lines`, `accounts.balance_minor`, and `idempotency_keys`. See [DECISIONS.md](file:///Users/prashikbhagat/Developer/ledgerguard/docs/DECISIONS.md) for M2 hardening decisions F-01 through F-09 and the `lock_accounts_for_transfer` round-trip trade-off.)*
 
 ---
 

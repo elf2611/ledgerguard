@@ -15,6 +15,7 @@ from app.domain.exceptions import (
     AuthorizationError,
     DomainError,
     InsufficientFundsError,
+    InvalidTransferAmountError,
     ResourceNotFoundError,
 )
 from app.infrastructure.db.errors import raise_if_transient_concurrency_error
@@ -87,6 +88,10 @@ class SqlAlchemyLedgerRepository:
                 raise ResourceNotFoundError("Referenced account not found") from exc
             if sqlstate == "42501":
                 raise AuthorizationError("Account does not belong to authenticated tenant") from exc
+            if sqlstate == "22003":
+                raise InvalidTransferAmountError(
+                    "Transfer amount or resulting balance exceeds PostgreSQL BIGINT range"
+                ) from exc
             if sqlstate == "22023":
                 raise DomainError("Invalid journal posting parameters") from exc
             raise

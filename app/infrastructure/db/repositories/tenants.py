@@ -34,10 +34,14 @@ class SqlAlchemyTenantRepository:
         )
 
     async def lock_tenant(self, *, tenant_id: UUID) -> bool:
-        """Acquire a transaction-scoped FOR UPDATE lock on the tenant row."""
+        """Acquire a transaction-scoped FOR NO KEY UPDATE lock on the tenant row.
+
+        Serializes concurrent admin-key revocations while remaining compatible with
+        PostgreSQL FOR KEY SHARE foreign-key locks from concurrent child inserts.
+        """
         row = (
             await self._session.execute(
-                text("SELECT id FROM ledgerguard.tenants WHERE id = :tid FOR UPDATE"),
+                text("SELECT id FROM ledgerguard.tenants WHERE id = :tid FOR NO KEY UPDATE"),
                 {"tid": tenant_id},
             )
         ).one_or_none()

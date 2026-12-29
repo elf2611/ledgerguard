@@ -378,8 +378,8 @@ async def test_post_journal_as_app_role_accounting_and_security(
                 ),
             )
 
-        # Cross-tenant rejection
-        with pytest.raises(asyncpg.InsufficientPrivilegeError):
+        # Cross-tenant rejection (F-01: filtered pre-lock, returns P0002 like missing account)
+        with pytest.raises(asyncpg.NoDataFoundError):
             await app.fetchval(
                 "SELECT ledgerguard.post_journal($1, 'INR', 'TRANSFER', $2, $3::jsonb)",
                 t_a,

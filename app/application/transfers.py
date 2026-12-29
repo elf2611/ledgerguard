@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import random
 import uuid
 from collections.abc import Callable
 from uuid import UUID
@@ -34,8 +36,8 @@ class CreateTransferUseCase:
         *,
         retry_config: RetryConfig | None = None,
         on_retry: OnRetryFn | None = None,
-        sleep: SleepFn | None = None,
-        uniform: UniformFn | None = None,
+        sleep: SleepFn = asyncio.sleep,
+        uniform: UniformFn = random.uniform,
     ) -> None:
         self._uow_factory = uow_factory
         self._retry_config = retry_config or RetryConfig()
@@ -163,30 +165,10 @@ class CreateTransferUseCase:
                     replayed=False,
                 )
 
-        if self._sleep is not None and self._uniform is not None:
-            return await run_with_db_retry(
-                _attempt,
-                config=self._retry_config,
-                on_retry=self._on_retry,
-                sleep=self._sleep,
-                uniform=self._uniform,
-            )
-        if self._sleep is not None:
-            return await run_with_db_retry(
-                _attempt,
-                config=self._retry_config,
-                on_retry=self._on_retry,
-                sleep=self._sleep,
-            )
-        if self._uniform is not None:
-            return await run_with_db_retry(
-                _attempt,
-                config=self._retry_config,
-                on_retry=self._on_retry,
-                uniform=self._uniform,
-            )
         return await run_with_db_retry(
             _attempt,
             config=self._retry_config,
             on_retry=self._on_retry,
+            sleep=self._sleep,
+            uniform=self._uniform,
         )

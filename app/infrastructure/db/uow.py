@@ -48,6 +48,7 @@ class SqlAlchemyUnitOfWork:
         self.accounts = SqlAlchemyAccountRepository(self._session)
         self.idempotency = SqlAlchemyIdempotencyRepository(
             self._session,
+            set_local_lock_timeout=self.set_local_lock_timeout,
             lock_timeout_ms=self._idempotency_lock_timeout_ms,
         )
         self.ledger = SqlAlchemyLedgerRepository(self._session)

@@ -145,7 +145,7 @@ erDiagram
 3. **`accounts`**: `id UUID PK`, `tenant_id UUID NOT NULL FK -> tenants(id)`, `currency CHAR(3) NOT NULL`, `normal_side TEXT NOT NULL DEFAULT 'CREDIT' CHECK (normal_side IN ('CREDIT','DEBIT'))`, `name TEXT NOT NULL`, `balance_minor BIGINT NOT NULL DEFAULT 0`, `held_minor BIGINT NOT NULL DEFAULT 0`, `allow_overdraft BOOLEAN NOT NULL DEFAULT false`, `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`.
    - **Unique:** `UNIQUE (tenant_id, id, currency)`.
    - **Checks:** `CHECK (held_minor >= 0)`, `CHECK (allow_overdraft OR (balance_minor >= 0 AND balance_minor - held_minor >= 0))`.
-4. **`journal_entries`**: `id UUID PK`, `tenant_id UUID NOT NULL FK -> tenants(id)`, `currency CHAR(3) NOT NULL`, `reference_type TEXT NOT NULL`, `reference_id UUID NOT NULL`, `posted_at TIMESTAMPTZ NULL`, `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`.
+4. **`journal_entries`**: `id UUID PK`, `tenant_id UUID NOT NULL FK -> tenants(id)`, `currency CHAR(3) NOT NULL`, `reference_type TEXT NOT NULL`, `reference_id UUID NOT NULL`, `external_reference TEXT NULL` *(added in migration `004`)*, `posted_at TIMESTAMPTZ NULL`, `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`.
    - **Unique:** `UNIQUE (tenant_id, id)`, `UNIQUE (tenant_id, id, currency)`.
 5. **`journal_lines`**: `id UUID PK`, `tenant_id UUID NOT NULL`, `entry_id UUID NOT NULL`, `account_id UUID NOT NULL`, `currency CHAR(3) NOT NULL`, `debit_minor BIGINT NOT NULL DEFAULT 0`, `credit_minor BIGINT NOT NULL DEFAULT 0`.
    - **Composite FKs:** `(tenant_id, entry_id, currency) -> journal_entries(tenant_id, id, currency)` (prevents cross-currency lines in one entry!), `(tenant_id, account_id, currency) -> accounts(tenant_id, id, currency)`.
@@ -181,7 +181,7 @@ erDiagram
   - `ledgerguard_app` has zero `TRUNCATE`/`DELETE`, zero writes on `journal_entries`/`journal_lines`, zero `UPDATE` on `accounts` (column-restricted `INSERT` forcing `0` defaults), column-restricted `SELECT` on `tenants` (excluding `webhook_secret_ciphertext`/`kid`), `SELECT, INSERT` only on `outbox_events` (until `ledgerguard_worker` in M4), and column-restricted `UPDATE` on operational tables.
   - **Row-Level Isolation Note:** Composite FKs enforce tenant-consistent *relationships* only; PostgreSQL RLS is out of scope, so `tenant_id` filtering is enforced in every repository query.
   - **M0.3 `SECURITY DEFINER` Ownership Handoff:** Before running `002_triggers_and_posting_fn`, admin runs `scripts/m03_grant_handoff.sql` (`GRANT ledgerguard_definer TO ledgerguard_migrator; GRANT CREATE ON SCHEMA ledgerguard TO ledgerguard_definer;`). `002` creates `ledgerguard.post_journal(...)`, transfers ownership to `ledgerguard_definer`, revokes `PUBLIC EXECUTE`, and grants `EXECUTE` to `ledgerguard_app` atomically. Immediately after, admin runs `scripts/m03_revoke_handoff.sql` to revoke the temporary membership and `CREATE` privilege.
-  - **`ledgerguard.post_journal(...)` Signature & Error Contract:**
+  - **`ledgerguard.post_journal(...)` Signature & Error Contract (Migrations `002`, `004`, `005`):**
     ```sql
     ledgerguard.post_journal(
         p_tenant_id UUID,
@@ -190,11 +190,21 @@ erDiagram
         p_reference_id UUID,
         p_lines JSONB,           -- [{"account_id": uuid, "debit_minor": int, "credit_minor": int}, ...]
         p_outbox_event_type TEXT DEFAULT NULL,
-        p_outbox_payload JSONB DEFAULT NULL
+        p_outbox_payload JSONB DEFAULT NULL,
+        p_external_reference TEXT DEFAULT NULL
     ) RETURNS UUID
     ```
-    - Validates non-null params, `>= 2` lines, strictly positive single-side integer minor units, `SUM(debit) == SUM(credit)` (`22023`), account existence (`P0002`), tenant ownership (`42501`), matching currency (`22023`), and non-overdraft available funds (`P0001`).
-    - Aggregates deltas per account, locks distinct accounts ascending (`ORDER BY id FOR UPDATE`), updates `accounts.balance_minor` per `normal_side` (`CREDIT`: `credits - debits`; `DEBIT`: `debits - credits`), inserts draft entry + lines, seals `posted_at = pg_catalog.now()`, and optionally inserts `outbox_events`.
+    - Validates non-null params, trimmed `1..255` `p_external_reference` (when set), `>= 2` lines, strictly positive single-side integer minor units, `SUM(debit) == SUM(credit)` (`22023`), matching currency (`22023`), and non-overdraft available funds (`P0001`).
+    - Filters `WHERE a.tenant_id = p_tenant_id` **before** locking distinct accounts ascending (`ORDER BY a.id FOR UPDATE OF a`) so foreign-tenant rows are never locked and both foreign and nonexistent accounts return identical `P0002` (no existence oracle).
+    - Updates `accounts.balance_minor` per `normal_side` (`CREDIT`: `credits - debits`; `DEBIT`: `debits - credits`), inserts draft entry (with `external_reference`) + lines, seals `posted_at = pg_catalog.now()`, and when `p_outbox_event_type IS NOT NULL`, inserts `outbox_events` with server-generated `journal_entry_id` authoritatively merged into `payload` (`p_outbox_payload || jsonb_build_object('journal_entry_id', v_entry_id::TEXT)`).
+  - **`ledgerguard.lock_accounts_for_transfer(...)` Helper (Migration `004`):**
+    ```sql
+    ledgerguard.lock_accounts_for_transfer(
+        p_tenant_id UUID,
+        p_account_ids UUID[]
+    ) RETURNS TABLE (id, tenant_id, currency VARCHAR(3), normal_side, name, balance_minor, held_minor, allow_overdraft, created_at)
+    ```
+    - Narrowly scoped `SECURITY DEFINER` function owned by `ledgerguard_definer` (`SET search_path = pg_catalog, ledgerguard, pg_temp`, `PUBLIC` revoked, `EXECUTE` granted only to `ledgerguard_app`). Locks tenant-scoped accounts in ascending UUID order (`ORDER BY a.id ASC FOR UPDATE OF a`) inside the caller's transaction without granting `UPDATE` on `accounts` to `ledgerguard_app`.
 
 ---
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any, cast
 from uuid import UUID
 
@@ -51,6 +52,7 @@ class SqlAlchemyIdempotencyRepository:
         self,
         session: AsyncSession,
         *,
+        set_local_lock_timeout: Callable[[int], Awaitable[None]],
         lock_timeout_ms: int = DEFAULT_IDEMPOTENCY_LOCK_TIMEOUT_MS,
         retry_after_seconds: int = DEFAULT_RETRY_AFTER_SECONDS,
     ) -> None:
@@ -61,6 +63,7 @@ class SqlAlchemyIdempotencyRepository:
         ):
             raise ValueError("lock_timeout_ms must be a positive integer")
         self._session = session
+        self._set_local_lock_timeout = set_local_lock_timeout
         self._lock_timeout_ms = lock_timeout_ms
         self._retry_after_seconds = max(1, retry_after_seconds)
 
@@ -78,7 +81,7 @@ class SqlAlchemyIdempotencyRepository:
         committed row already exists for (tenant_id, key). Raises IdempotencyInProgressError
         strictly when SQLSTATE 55P03 occurs during the INSERT statement.
         """
-        await self._session.execute(text(f"SET LOCAL lock_timeout = '{self._lock_timeout_ms}ms'"))
+        await self._set_local_lock_timeout(self._lock_timeout_ms)
         try:
             row = (
                 await self._session.execute(
@@ -108,7 +111,7 @@ class SqlAlchemyIdempotencyRepository:
             raise
 
         # Reset lock_timeout immediately after both acquired and 0-row conflict paths.
-        await self._session.execute(text("SET LOCAL lock_timeout = '0'"))
+        await self._set_local_lock_timeout(0)
         return row is not None
 
     async def get_by_key(
