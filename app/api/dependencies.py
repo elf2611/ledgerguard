@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Annotated
 
 from fastapi import Depends, Header, Request
@@ -7,6 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.application.api_keys import AuthenticateApiKeyUseCase
 from app.application.ports import RateLimiterPort, UnitOfWorkPort
+from app.application.retry import RetryConfig
+from app.core.config import Settings
+from app.core.metrics import OperationalMetrics
 from app.domain.entities import ApiKey
 from app.domain.exceptions import (
     AuthenticationError,
@@ -25,6 +29,39 @@ def get_uow(
     session_factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
 ) -> UnitOfWorkPort:
     return SqlAlchemyUnitOfWork(session_factory)
+
+
+def get_uow_factory(
+    request: Request,
+    session_factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
+) -> Callable[[], UnitOfWorkPort]:
+    override: Callable[[], UnitOfWorkPort] | None = getattr(
+        request.app.state, "uow_factory_override", None
+    )
+    if override is not None:
+        return override
+    settings: Settings | None = getattr(request.app.state, "settings", None)
+    lock_timeout_ms = settings.idempotency_lock_timeout_ms if settings is not None else 200
+    return lambda: SqlAlchemyUnitOfWork(
+        session_factory,
+        idempotency_lock_timeout_ms=lock_timeout_ms,
+    )
+
+
+def get_retry_config(request: Request) -> RetryConfig:
+    settings: Settings | None = getattr(request.app.state, "settings", None)
+    if settings is None:
+        return RetryConfig()
+    return RetryConfig(
+        max_attempts=settings.db_retry_max_attempts,
+        base_delay_ms=settings.db_retry_base_delay_ms,
+        max_delay_ms=settings.db_retry_max_delay_ms,
+    )
+
+
+def get_metrics(request: Request) -> OperationalMetrics | None:
+    metrics: OperationalMetrics | None = getattr(request.app.state, "metrics", None)
+    return metrics
 
 
 async def get_current_api_key(

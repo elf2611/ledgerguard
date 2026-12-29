@@ -9,11 +9,19 @@ from app.domain.exceptions import (
     CannotRevokeLastAdminKeyError,
     CurrencyMismatchError,
     DomainError,
+    IdempotencyConflictError,
+    IdempotencyInProgressError,
+    IncompatibleNormalSideError,
     InsufficientFundsError,
+    InvalidExternalReferenceError,
     InvalidStateTransitionError,
+    InvalidTransferAmountError,
+    MissingIdempotencyKeyError,
     RateLimiterUnavailableError,
     RateLimitExceededError,
     ResourceNotFoundError,
+    SameAccountTransferError,
+    TransactionRetryExhaustedError,
 )
 
 
@@ -51,6 +59,60 @@ def register_exception_handlers(app: FastAPI) -> None:
     ) -> JSONResponse:
         return _error_response(status.HTTP_409_CONFLICT, "INVALID_STATE", str(exc))
 
+    @app.exception_handler(IdempotencyConflictError)
+    async def handle_idempotency_conflict(
+        _request: Request, exc: IdempotencyConflictError
+    ) -> JSONResponse:
+        return _error_response(status.HTTP_409_CONFLICT, "IDEMPOTENCY_CONFLICT", str(exc))
+
+    @app.exception_handler(IdempotencyInProgressError)
+    async def handle_idempotency_in_progress(
+        _request: Request, exc: IdempotencyInProgressError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+            content={"error": {"code": "IDEMPOTENCY_IN_PROGRESS", "message": str(exc)}},
+        )
+
+    @app.exception_handler(MissingIdempotencyKeyError)
+    async def handle_missing_idempotency_key(
+        _request: Request, exc: MissingIdempotencyKeyError
+    ) -> JSONResponse:
+        return _error_response(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "MISSING_IDEMPOTENCY_KEY", str(exc)
+        )
+
+    @app.exception_handler(SameAccountTransferError)
+    async def handle_same_account(_request: Request, exc: SameAccountTransferError) -> JSONResponse:
+        return _error_response(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "SAME_ACCOUNT_TRANSFER", str(exc)
+        )
+
+    @app.exception_handler(IncompatibleNormalSideError)
+    async def handle_incompatible_normal_side(
+        _request: Request, exc: IncompatibleNormalSideError
+    ) -> JSONResponse:
+        return _error_response(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "INCOMPATIBLE_NORMAL_SIDE", str(exc)
+        )
+
+    @app.exception_handler(InvalidTransferAmountError)
+    async def handle_invalid_transfer_amount(
+        _request: Request, exc: InvalidTransferAmountError
+    ) -> JSONResponse:
+        return _error_response(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "INVALID_TRANSFER_AMOUNT", str(exc)
+        )
+
+    @app.exception_handler(InvalidExternalReferenceError)
+    async def handle_invalid_external_reference(
+        _request: Request, exc: InvalidExternalReferenceError
+    ) -> JSONResponse:
+        return _error_response(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "INVALID_EXTERNAL_REFERENCE", str(exc)
+        )
+
     @app.exception_handler(InsufficientFundsError)
     async def handle_insufficient_funds(
         _request: Request, exc: InsufficientFundsError
@@ -79,6 +141,16 @@ def register_exception_handlers(app: FastAPI) -> None:
     ) -> JSONResponse:
         return _error_response(
             status.HTTP_503_SERVICE_UNAVAILABLE, "RATE_LIMITER_UNAVAILABLE", str(exc)
+        )
+
+    @app.exception_handler(TransactionRetryExhaustedError)
+    async def handle_retry_exhausted(
+        _request: Request, _exc: TransactionRetryExhaustedError
+    ) -> JSONResponse:
+        return _error_response(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "RETRY_EXHAUSTED",
+            "Service temporarily unavailable due to transaction contention; please retry",
         )
 
     @app.exception_handler(DomainError)
