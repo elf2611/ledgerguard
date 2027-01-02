@@ -10,9 +10,14 @@ from app.domain.entities import (
     Account,
     ApiKey,
     ApiKeyScope,
+    HoldAdjustment,
+    HoldAdjustmentResult,
     IdempotencyRecord,
     JournalLineSpec,
     NormalSide,
+    PaymentChain,
+    PaymentChainStatus,
+    PaymentLeg,
     StatementEntry,
     Tenant,
 )
@@ -108,6 +113,14 @@ class AccountRepositoryPort(Protocol):
         account_ids: Sequence[UUID],
     ) -> list[Account]: ...
 
+    async def adjust_holds(
+        self,
+        *,
+        tenant_id: UUID,
+        currency: str,
+        adjustments: Sequence[HoldAdjustment],
+    ) -> HoldAdjustmentResult: ...
+
     async def list_posted_statement_lines(
         self,
         *,
@@ -172,6 +185,43 @@ class LedgerRepositoryPort(Protocol):
     ) -> UUID: ...
 
 
+class PaymentChainRepositoryPort(Protocol):
+    """Tenant-scoped repository port for payment chains and payment legs."""
+
+    async def create_chain(
+        self,
+        *,
+        chain_id: UUID,
+        tenant_id: UUID,
+        currency: str,
+        amount_minor: int,
+        legs: Sequence[PaymentLeg],
+    ) -> PaymentChain: ...
+
+    async def get_by_id_for_update(
+        self,
+        *,
+        tenant_id: UUID,
+        chain_id: UUID,
+    ) -> PaymentChain | None: ...
+
+    async def update_status(
+        self,
+        *,
+        tenant_id: UUID,
+        chain_id: UUID,
+        status: PaymentChainStatus,
+        failure_reason: str | None = None,
+    ) -> PaymentChain: ...
+
+    async def get_capture_journal_entry_id(
+        self,
+        *,
+        tenant_id: UUID,
+        chain_id: UUID,
+    ) -> UUID | None: ...
+
+
 class UnitOfWorkPort(Protocol):
     """Abstract transactional boundary implemented by infrastructure adapters."""
 
@@ -180,6 +230,7 @@ class UnitOfWorkPort(Protocol):
     accounts: AccountRepositoryPort
     idempotency: IdempotencyRepositoryPort
     ledger: LedgerRepositoryPort
+    payment_chains: PaymentChainRepositoryPort
 
     async def __aenter__(self) -> UnitOfWorkPort: ...
 

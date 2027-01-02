@@ -99,6 +99,16 @@ class JournalEntry(Base):
         UniqueConstraint(
             "tenant_id", "id", "currency", name="uq_journal_entries_tenant_id_currency"
         ),
+        Index(
+            "uq_journal_entries_payment_chain_ref",
+            "tenant_id",
+            "reference_type",
+            "reference_id",
+            unique=True,
+            postgresql_where=text(
+                "reference_type IN ('PAYMENT_CHAIN_CAPTURE', 'PAYMENT_CHAIN_REVERSAL')"
+            ),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)

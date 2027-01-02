@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, cast
@@ -11,7 +12,20 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.entities import Account, NormalSide, StatementEntry
+from app.application.retry import extract_pg_sqlstate
+from app.domain.entities import (
+    Account,
+    HoldAdjustment,
+    HoldAdjustmentOutcome,
+    HoldAdjustmentResult,
+    NormalSide,
+    StatementEntry,
+)
+from app.domain.exceptions import (
+    DomainError,
+    InvalidTransferAmountError,
+    ResourceNotFoundError,
+)
 from app.domain.transfers import ordered_account_ids
 from app.infrastructure.db.errors import raise_if_transient_concurrency_error
 
@@ -126,6 +140,59 @@ class SqlAlchemyAccountRepository:
             raise
 
         return [_row_to_account(row) for row in rows]
+
+    async def adjust_holds(
+        self,
+        *,
+        tenant_id: UUID,
+        currency: str,
+        adjustments: Sequence[HoldAdjustment],
+    ) -> HoldAdjustmentResult:
+        """Atomically reserve or release account holds via SECURITY DEFINER function."""
+        adjustments_json = json.dumps(
+            [
+                {
+                    "account_id": str(adj.account_id),
+                    "delta_minor": adj.delta_minor,
+                }
+                for adj in adjustments
+            ],
+            separators=(",", ":"),
+        )
+        try:
+            row = (
+                await self._session.execute(
+                    text(
+                        "SELECT applied, outcome_code, failed_account_id "
+                        "FROM ledgerguard.adjust_account_holds("
+                        ":tid, :currency, CAST(:adjustments AS JSONB)"
+                        ")"
+                    ),
+                    {
+                        "tid": tenant_id,
+                        "currency": currency,
+                        "adjustments": adjustments_json,
+                    },
+                )
+            ).one()
+        except DBAPIError as exc:
+            raise_if_transient_concurrency_error(exc)
+            sqlstate = extract_pg_sqlstate(exc)
+            if sqlstate == "P0002":
+                raise ResourceNotFoundError("Referenced account not found") from exc
+            if sqlstate == "22003":
+                raise InvalidTransferAmountError(
+                    "Hold adjustment or resulting held_minor exceeds PostgreSQL BIGINT range"
+                ) from exc
+            if sqlstate == "22023":
+                raise DomainError("Invalid account hold adjustment parameters") from exc
+            raise
+
+        return HoldAdjustmentResult(
+            applied=bool(row.applied),
+            outcome_code=cast(HoldAdjustmentOutcome, row.outcome_code),
+            failed_account_id=row.failed_account_id,
+        )
 
     async def list_posted_statement_lines(
         self,

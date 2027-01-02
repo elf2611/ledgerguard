@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.config import Settings
 from app.core.security.api_keys import generate_api_key
 
-EXPECTED_MIGRATION_HEAD = "005_harden_post_journal"
+EXPECTED_MIGRATION_HEAD = "006_payment_chain_holds"
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
 
 

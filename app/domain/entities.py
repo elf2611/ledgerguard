@@ -178,6 +178,18 @@ class HoldAdjustment:
     delta_minor: int
 
 
+HoldAdjustmentOutcome = Literal["APPLIED", "INSUFFICIENT_FUNDS"]
+
+
+@dataclass(frozen=True, slots=True)
+class HoldAdjustmentResult:
+    """Structured result returned by SECURITY DEFINER ledgerguard.adjust_account_holds(...)."""
+
+    applied: bool
+    outcome_code: HoldAdjustmentOutcome
+    failed_account_id: UUID | None
+
+
 @dataclass(frozen=True, slots=True)
 class ReversalFeasibilityResult:
     """Structured pre-validation outcome for CAPTURED -> REVERSED compensating posting."""

@@ -2,7 +2,7 @@
 
 - **Milestone:** M3 — Two-Leg Payment-Chain FSM (`authorize` -> `capture` / `reverse`)
 - **Status:** `APPROVED` (All 5 design decisions locked and signed off)
-- **Baseline:** Branch `feat/m0-foundation`, HEAD `388cbd5` (`fix: harden M2 post_journal isolation, outbox ID, tenant lock, and concurrency proofs`).
+- **Baseline:** Branch `feat/m0-foundation`, M3.2 starting HEAD `7b74b86` (`feat: implement M3.1 payment chain domain and FSM`).
 - **Architecture:** Clean Modular Monolith (`api -> application -> domain <- infrastructure`, wired at `app/main.py` composition root). `app/domain/` remains strictly stdlib-only.
 - **Mentorship Lane Alignment (`AGENTS.md` §2):**
   - **Core Lane (User implements; assistant provides design, pseudocode, hints, failing tests, and strict diff review — never generates upfront unless `show solution` is requested):**
@@ -207,7 +207,7 @@ No new tables are added (preserving the exact 11 tables in `ledgerguard`). No ex
 
 #### 1. `ledgerguard.adjust_account_holds(...)` Contract
 ```sql
-CREATE OR REPLACE FUNCTION ledgerguard.adjust_account_holds(
+CREATE FUNCTION ledgerguard.adjust_account_holds(
     p_tenant_id UUID,
     p_currency CHAR(3),
     p_adjustments JSONB  -- [{"account_id": "<uuid>", "delta_minor": <signed_int>}, ...]
@@ -221,9 +221,14 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, ledgerguard, pg_temp
 ```
-- **Ownership & Privileges:** Created under `SET LOCAL ROLE ledgerguard_definer` (using the existing `m03_grant_handoff.sql` / `m03_revoke_handoff.sql` handoff procedure in production/staging). Atomically executes `REVOKE ALL ON FUNCTION ... FROM PUBLIC` and `GRANT EXECUTE ON FUNCTION ... TO ledgerguard_app`.
+- **SECURITY DEFINER Hardening, Ownership & Privileges:**
+  - Created under `SET LOCAL ROLE ledgerguard_definer;` ... `RESET ROLE;` (using `m03_grant_handoff.sql` / `m03_revoke_handoff.sql` in production/staging).
+  - Requires `GRANT UPDATE (held_minor) ON ledgerguard.accounts TO ledgerguard_definer;` (as `ledgerguard_migrator`, since Migration `002` only granted `UPDATE (balance_minor)` to `ledgerguard_definer`).
+  - **Fully qualified references:** Every table and catalog function is schema-qualified (`ledgerguard.accounts`, `pg_catalog.jsonb_typeof`, `pg_catalog.jsonb_array_length`, `pg_catalog.jsonb_array_elements`, `pg_catalog.jsonb_object_keys`, `pg_catalog.trunc`).
+  - **Zero dynamic SQL:** No `EXECUTE` SQL strings anywhere in the function body.
+  - **Exact privilege assignment:** Atomically executes `REVOKE ALL ON FUNCTION ledgerguard.adjust_account_holds(UUID, CHAR(3), JSONB) FROM PUBLIC;` and `GRANT EXECUTE ON FUNCTION ledgerguard.adjust_account_holds(UUID, CHAR(3), JSONB) TO ledgerguard_app;` ONLY.
 - **Strict JSONB & BIGINT Input Validation (All Checked Before Locking/Mutating):**
-  - Reject NULL parameters (`22023`), non-array or empty `p_adjustments` (`22023`), or any non-object element (`22023`).
+  - Reject any NULL parameter (`p_tenant_id IS NULL OR p_currency IS NULL OR p_adjustments IS NULL` -> `22023`), invalid currency (`p_currency !~ '^[A-Z]{3}$'` -> `22023`), non-array or empty `p_adjustments` (`22023`), or any non-object element (`22023`).
   - **Exact key allowlist per object (rejects unexpected or missing fields):**
     ```sql
     SELECT COUNT(*), COUNT(*) FILTER (WHERE k IN ('account_id', 'delta_minor'))
@@ -246,7 +251,7 @@ SET search_path = pg_catalog, ledgerguard, pg_temp
   - **Explicit `BIGINT` Range Validation on Aggregation (`SUM(bigint)` Returns `NUMERIC`!):**
     - PostgreSQL `SUM(BIGINT)` returns `NUMERIC`, **not** `BIGINT`, so `SUM` itself does **not** automatically raise `22003` when duplicate account adjustments exceed signed 64-bit bounds.
     - Therefore, `adjust_account_holds()` aggregates in `NUMERIC` (`v_agg_num := SUM(delta_num)` per `account_id`) and explicitly validates **before** casting to `BIGINT`:
-      1. If `v_agg_num = 0` -> raise `22023` (net adjustment cannot be zero).
+      1. Mixed positive and negative deltas for the same account are summed deterministically in `NUMERIC` (e.g., `+500` and `-200` -> net `+300`); if `v_agg_num = 0` (e.g., `+500` and `-500`) -> raise `22023` (net adjustment cannot be zero).
       2. If `v_agg_num < -9223372036854775808::NUMERIC OR v_agg_num > 9223372036854775807::NUMERIC` -> raise `22003` (`Aggregated hold delta exceeds BIGINT range`).
       3. Only after passing this check is `v_agg_num::BIGINT` used.
     - Similarly, for `held_minor + total_delta`, compute `v_new_held_num := a.held_minor::NUMERIC + agg.total_delta::NUMERIC` in `NUMERIC`:
@@ -256,19 +261,24 @@ SET search_path = pg_catalog, ledgerguard, pg_temp
       4. Cast `v_new_held_num::BIGINT` only in Phase 2 `UPDATE`.
 - **Tenant Isolation & Lock Ordering:**
   - Joins `ledgerguard.accounts a` with aggregated deltas using `WHERE a.tenant_id = p_tenant_id` **before** `ORDER BY a.id ASC FOR UPDATE OF a`.
-  - Foreign-tenant rows are **never locked**; if `v_locked_count <> v_distinct_count`, raises `P0002` (identical for nonexistent and foreign-tenant accounts — zero existence oracle).
+  - Foreign-tenant rows are **never locked**; if `v_locked_count <> v_distinct_count` (including an invalid/missing/foreign second account after a valid first account), raises `P0002` with **zero** writes to any account (identical for nonexistent and foreign-tenant accounts — zero existence oracle).
 - **Two-Phase Atomicity Across Multiple Accounts:**
   - **Phase 1 (Validate all locked rows, zero writes):**
     - Currency mismatch (`a.currency <> p_currency`) -> `RAISE EXCEPTION ... USING ERRCODE = '22023'`.
     - `v_new_held_num < 0` -> `22023`; `v_new_held_num > MAX_BIGINT` -> `22003`.
-    - If `agg.total_delta > 0` AND `NOT a.allow_overdraft` AND `(a.balance_minor < 0 OR (a.balance_minor::NUMERIC - v_new_held_num) < 0)`: record first `v_insufficient_account_id := a.id` (deterministic ascending UUID order).
+    - If `agg.total_delta > 0` AND `NOT a.allow_overdraft` AND `(a.balance_minor < 0 OR (a.balance_minor::NUMERIC - v_new_held_num) < 0)`: record first `v_insufficient_account_id := a.id` (deterministic ascending UUID order) while continuing to validate remaining accounts so genuine `22023`/`22003`/`P0002` errors are never masked.
   - **Decision:** If `v_insufficient_account_id IS NOT NULL`, return `(false, 'INSUFFICIENT_FUNDS', v_insufficient_account_id)` immediately — **zero accounts updated, transaction stays healthy**.
   - **Phase 2 (Apply all):** `UPDATE ledgerguard.accounts SET held_minor = (held_minor::NUMERIC + agg.total_delta::NUMERIC)::BIGINT WHERE tenant_id = p_tenant_id AND id = agg.account_id`; return `(true, 'APPLIED', NULL)`.
 
-#### 2. Column-Level Privileges & Safety Index
+#### 2. Column-Level Privileges, Repository Contract & Safety Index
+- `GRANT UPDATE (held_minor) ON ledgerguard.accounts TO ledgerguard_definer;`
 - `GRANT UPDATE (status, failure_reason) ON ledgerguard.payment_chains TO ledgerguard_app;`
 - `GRANT UPDATE (status) ON ledgerguard.payment_legs TO ledgerguard_app;`
-- **Explicit Confirmation:** `ledgerguard_app` receives **NO** `UPDATE` privilege on `ledgerguard.accounts` (neither `balance_minor` nor `held_minor`).
+- **Explicit Confirmation:** `ledgerguard_app` receives **NO** table-level `UPDATE` privilege on `accounts`, `payment_chains`, or `payment_legs`, and **NO** column-level `UPDATE` privilege on **any** `ledgerguard.accounts` column (neither `balance_minor` nor `held_minor`).
+- **`PaymentChainRepository.update_status(...)` Explicit Semantics:**
+  - Raises `ResourceNotFoundError` if `(tenant_id, chain_id)` does not exist (0 rows updated on `payment_chains`).
+  - Explicitly clears `failure_reason = NULL` for all non-`FAILED` statuses (`PENDING`, `AUTHORIZED`, `CAPTURED`, `REVERSED`); persists non-empty `failure_reason` when `status == 'FAILED'`.
+  - Updates `payment_chains` and **every** associated `payment_legs` row atomically in the caller's transaction, verifying the updated leg row count matches the expected leg count (`1 <= count <= 2`, raising `RuntimeError` if inconsistent).
 - **Partial Unique Index on `journal_entries`:**
   ```sql
   CREATE UNIQUE INDEX uq_journal_entries_payment_chain_ref
@@ -358,17 +368,34 @@ Because every M3 endpoint executes all state changes in **one atomic PostgreSQL 
 - Pure stdlib-only import boundary check on `app/domain/payment_chains.py`.
 
 #### 2. Real PostgreSQL Integration Tests (`tests/integration/test_m3_2_holds_and_repo.py`)
+- **Catalog-Level `SECURITY DEFINER` Ownership & Permissions Proof:**
+  - Verify `006` downgrade/upgrade (`005 <-> 006`).
+  - Query `pg_proc` + `pg_namespace` to verify exact function signature `adjust_account_holds(uuid, character, jsonb)`, `prosecdef = true`, owner `ledgerguard_definer`, `proconfig` contains `search_path=pg_catalog, ledgerguard, pg_temp`, `PUBLIC` `EXECUTE` revoked (`proacl` / `has_function_privilege('public', ...)` is `False`), and `EXECUTE` granted **only** to `ledgerguard_app`.
+- **Comprehensive Least-Privilege Proof (Catalog + Runtime as `ledgerguard_app`):**
+  - Catalog checks (`has_table_privilege` / `has_column_privilege` across all `information_schema.columns`): confirm `ledgerguard_app` has **no** table-level `UPDATE` on `accounts`, `payment_chains`, or `payment_legs`, and **no** column-level `UPDATE` on **any** `accounts` column.
+  - Runtime checks as `ledgerguard_app`: assert `42501 (insufficient_privilege)` on `UPDATE` for every immutable column of `accounts` (`held_minor`, `balance_minor`), `payment_chains` (`id`, `tenant_id`, `currency`, `amount_minor`, `created_at`), and `payment_legs` (`id`, `tenant_id`, `chain_id`, `currency`, `seq_no`, `op`, `leg_key`, `source_account_id`, `dest_account_id`, `amount_minor`), plus `DELETE` on `payment_chains`/`payment_legs`.
 - **Critical Transaction Test (Real PG):** Call `adjust_account_holds()` with insufficient funds inside an open transaction; assert it returns `(applied=False, outcome_code='INSUFFICIENT_FUNDS', failed_account_id=...)`, assert **zero** `accounts.held_minor` rows changed (including on a 2-account call where account 1 had funds and account 2 did not), and prove that subsequent `UPDATE payment_chains SET status='FAILED'`, `UPDATE idempotency_keys SET status='COMPLETED'`, and `COMMIT` succeed in the **same transaction** without `SQLSTATE 25P02`.
-- **Strict JSONB & BIGINT Overflow Validation Tests (Real PG):**
+- **Strict JSONB, `NUMERIC`/`BIGINT` Overflow & Edge-Case Validation Tests (Real PG):**
+  - Reject NULL parameters (`p_tenant_id`, `p_currency`, `p_adjustments` -> `22023`) and invalid currency (`"us"`, `"INVALID"`, or account currency mismatch -> `22023`, zero writes).
   - Reject JSON string numeric text (`"delta_minor": "100"`), booleans (`true`/`false`), non-integral numeric values (`10.5`, failing `trunc(value) = value`), `null`, and `0` (`22023`). *(Lexical scientific notation such as `1e3` is tested at the API `StrictInt` boundary in `test_m3_4_payment_chains_api.py`, since PostgreSQL `JSONB` normalizes `1e3` to numeric `1000`.)*
   - Reject unexpected object fields (`{"account_id": ..., "delta_minor": 100, "extra": 1}`) and missing fields (`22023`).
   - Reject non-string or malformed UUID `account_id` (`22023`).
+  - Duplicate account adjustments aggregating to zero (`+500` and `-500` -> `22023`, zero writes).
+  - Mixed positive and negative deltas for the same account (`+500` and `-200` -> deterministically nets to `+300` and applies `held_minor += 300`).
+  - Invalid/missing/foreign second account after a valid first account -> `P0002`, **zero** writes to first account.
   - Reject aggregated duplicate-account `delta_minor` exceeding signed 64-bit `BIGINT` max/min (`22003`), e.g. two entries of `6_000_000_000_000_000_000` for the same `account_id`.
   - Reject `held_minor + total_delta > MAX_BIGINT` (`22003`).
   - Reject releasing more than `held_minor` (`held_minor + total_delta < 0` -> `22023`, aborts TX).
-- **Least-Privilege Proof:** Connect as `ledgerguard_app` and assert direct `UPDATE ledgerguard.accounts SET held_minor = 100` fails with `42501 (insufficient_privilege)`; assert `UPDATE ledgerguard.payment_chains SET amount_minor = 1` fails with `42501`; assert `DELETE` on `payment_chains`/`payment_legs` fails with `42501`.
-- **Tenant Isolation:** Passing a foreign-tenant `account_id` to `adjust_account_holds` raises `P0002` (identical to nonexistent UUID) and does not lock the foreign row (`pg_locks` / concurrent session check).
+- **Repository Correctness (`SqlAlchemyPaymentChainRepository`):**
+  - `update_status()` raises `ResourceNotFoundError` for missing or foreign-tenant `chain_id`.
+  - `update_status()` updates both `payment_chains` and all associated `payment_legs` atomically and verifies expected leg row count.
+  - `update_status()` explicitly clears `failure_reason` to `NULL` for non-`FAILED` transitions.
+- **Tenant Isolation & Non-Locking Proof:** Passing a foreign-tenant `account_id` to `adjust_account_holds` raises `P0002` (identical to nonexistent UUID) and does not lock the foreign row (`pg_locks` / concurrent session check).
 - **Partial Unique Index:** Attempting a second `PAYMENT_CHAIN_CAPTURE` or `PAYMENT_CHAIN_REVERSAL` journal entry for the same `chain_id` fails with `23505 (unique_violation)`.
+- **Concurrency & Rollback Proofs (Real PG):**
+  - Two concurrent sessions calling `get_by_id_for_update()` on the same chain serialize cleanly.
+  - Two concurrent sessions racing `+700` holds on a `balance=1000` account -> 1 `APPLIED`, 1 `INSUFFICIENT_FUNDS`, `available_minor >= 0`.
+  - Rollback after `adjust_account_holds` (`APPLIED`) + `update_status('AUTHORIZED')` atomically reverts `held_minor` and `status`.
 
 #### 3. Use-Case & Failure-Injection Integration Tests (`tests/integration/test_m3_3_payment_chains_usecase.py`)
 - Full lifecycle tests against real PostgreSQL:

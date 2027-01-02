@@ -61,7 +61,7 @@ async def hardening_env() -> AsyncIterator[dict[str, object]]:
     await asyncio.to_thread(command.upgrade, cfg, "004_ext_ref_and_lock_fn")
     await asyncio.to_thread(command.upgrade, cfg, "005_harden_post_journal")
     await asyncio.to_thread(command.downgrade, cfg, "004_ext_ref_and_lock_fn")
-    await asyncio.to_thread(command.upgrade, cfg, "head")
+    await asyncio.to_thread(command.upgrade, cfg, "005_harden_post_journal")
     run_test_psql(db_info["db_name"], PROJECT_ROOT / "scripts" / "m03_revoke_handoff.sql")
 
     engine, session_factory = create_engine_and_sessionmaker(db_info["app_async_url"])

@@ -9,6 +9,7 @@ from app.application.ports import (
     ApiKeyRepositoryPort,
     IdempotencyRepositoryPort,
     LedgerRepositoryPort,
+    PaymentChainRepositoryPort,
     TenantRepositoryPort,
     UnitOfWorkPort,
 )
@@ -37,10 +38,14 @@ class SqlAlchemyUnitOfWork:
         self.accounts: AccountRepositoryPort
         self.idempotency: IdempotencyRepositoryPort
         self.ledger: LedgerRepositoryPort
+        self.payment_chains: PaymentChainRepositoryPort
 
     async def __aenter__(self) -> UnitOfWorkPort:
         from app.infrastructure.db.repositories.idempotency import SqlAlchemyIdempotencyRepository
         from app.infrastructure.db.repositories.ledger import SqlAlchemyLedgerRepository
+        from app.infrastructure.db.repositories.payment_chains import (
+            SqlAlchemyPaymentChainRepository,
+        )
 
         self._session = self._session_factory()
         self.tenants = SqlAlchemyTenantRepository(self._session)
@@ -52,6 +57,7 @@ class SqlAlchemyUnitOfWork:
             lock_timeout_ms=self._idempotency_lock_timeout_ms,
         )
         self.ledger = SqlAlchemyLedgerRepository(self._session)
+        self.payment_chains = SqlAlchemyPaymentChainRepository(self._session)
         return self
 
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
