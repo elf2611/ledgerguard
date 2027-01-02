@@ -81,6 +81,10 @@ class InvalidTransferAmountError(DomainError):
     """Raised when a transfer amount is not a positive PostgreSQL BIGINT minor unit."""
 
 
+class InvalidPaymentChainError(DomainError):
+    """Raised when a payment chain or its legs violate structural domain rules."""
+
+
 class InvalidExternalReferenceError(DomainError):
     """Raised when an external reference is empty or exceeds length limits after stripping."""
 

@@ -13,6 +13,9 @@ MIN_BIGINT_MINOR: int = -(1 << 63)  # -9,223,372,036,854,775,808
 NormalSide = Literal["CREDIT", "DEBIT"]
 ApiKeyScope = Literal["read_write", "admin"]
 IdempotencyStatus = Literal["IN_PROGRESS", "COMPLETED"]
+PaymentChainStatus = Literal["PENDING", "AUTHORIZED", "CAPTURED", "REVERSED", "FAILED"]
+PaymentLegOp = Literal["DEBIT_HOLD", "CAPTURE", "REVERSE"]
+PaymentChainAction = Literal["AUTHORIZE", "CAPTURE", "REVERSE"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +126,65 @@ class TransferResult:
     journal_entry_id: UUID
     status: Literal["POSTED"] = "POSTED"
     replayed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PaymentLegInput:
+    """Unpersisted input specification for a single payment-chain leg."""
+
+    seq_no: int
+    op: str
+    source_account_id: UUID
+    dest_account_id: UUID
+    amount_minor: int
+
+
+@dataclass(frozen=True, slots=True)
+class PaymentLeg:
+    """Pure domain representation of a persisted payment-chain leg."""
+
+    id: UUID
+    tenant_id: UUID
+    chain_id: UUID
+    currency: str
+    seq_no: int
+    op: PaymentLegOp
+    leg_key: str
+    source_account_id: UUID
+    dest_account_id: UUID
+    amount_minor: int
+    status: PaymentChainStatus
+
+
+@dataclass(frozen=True, slots=True)
+class PaymentChain:
+    """Pure domain representation of a 1-to-2-leg payment chain."""
+
+    id: UUID
+    tenant_id: UUID
+    currency: str
+    amount_minor: int
+    status: PaymentChainStatus
+    failure_reason: str | None
+    created_at: datetime
+    legs: tuple[PaymentLeg, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class HoldAdjustment:
+    """Aggregated hold delta for a single account (+ to reserve, - to release)."""
+
+    account_id: UUID
+    delta_minor: int
+
+
+@dataclass(frozen=True, slots=True)
+class ReversalFeasibilityResult:
+    """Structured pre-validation outcome for CAPTURED -> REVERSED compensating posting."""
+
+    feasible: bool
+    insufficient_account_id: UUID | None
+    lines: tuple[JournalLineSpec, ...]
 
 
 def compute_normal_balance(
