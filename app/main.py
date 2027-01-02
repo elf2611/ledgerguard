@@ -12,6 +12,7 @@ from app.api.middleware import MAX_REQUEST_BODY_BYTES, OperationalMiddleware
 from app.api.ops import router as ops_router
 from app.api.v1.accounts import router as accounts_router
 from app.api.v1.api_keys import router as api_keys_router
+from app.api.v1.payment_chains import router as payment_chains_router
 from app.api.v1.transfers import router as transfers_router
 from app.core.config import Settings
 from app.core.metrics import OperationalMetrics
@@ -65,6 +66,7 @@ def create_app(*, settings: Settings | None = None) -> FastAPI:
     application.include_router(api_keys_router)
     application.include_router(accounts_router)
     application.include_router(transfers_router)
+    application.include_router(payment_chains_router)
     return application
 
 

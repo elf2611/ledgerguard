@@ -14,6 +14,11 @@ class OperationalMetrics:
     server_errors_total: int = 0
     db_retries_total: int = 0
     transfers_total: int = 0
+    payment_chains_created_total: int = 0
+    payment_chains_authorized_total: int = 0
+    payment_chains_failed_total: int = 0
+    payment_chains_captured_total: int = 0
+    payment_chains_reversed_total: int = 0
 
     def record_status(self, status_code: int) -> None:
         self.requests_total += 1
@@ -31,6 +36,21 @@ class OperationalMetrics:
 
     def record_transfer(self) -> None:
         self.transfers_total += 1
+
+    def record_payment_chain_created(self) -> None:
+        self.payment_chains_created_total += 1
+
+    def record_payment_chain_authorized(self) -> None:
+        self.payment_chains_authorized_total += 1
+
+    def record_payment_chain_failed(self) -> None:
+        self.payment_chains_failed_total += 1
+
+    def record_payment_chain_captured(self) -> None:
+        self.payment_chains_captured_total += 1
+
+    def record_payment_chain_reversed(self) -> None:
+        self.payment_chains_reversed_total += 1
 
     def render_prometheus(self) -> str:
         lines = [
@@ -55,5 +75,20 @@ class OperationalMetrics:
             "# HELP ledgerguard_transfers_total Total direct transfers posted.",
             "# TYPE ledgerguard_transfers_total counter",
             f"ledgerguard_transfers_total {self.transfers_total}",
+            "# HELP ledgerguard_payment_chains_created_total Total payment chains created.",
+            "# TYPE ledgerguard_payment_chains_created_total counter",
+            f"ledgerguard_payment_chains_created_total {self.payment_chains_created_total}",
+            "# HELP ledgerguard_payment_chains_authorized_total Total payment chains authorized.",
+            "# TYPE ledgerguard_payment_chains_authorized_total counter",
+            f"ledgerguard_payment_chains_authorized_total {self.payment_chains_authorized_total}",
+            "# HELP ledgerguard_payment_chains_failed_total Total chains failed on authorize.",
+            "# TYPE ledgerguard_payment_chains_failed_total counter",
+            f"ledgerguard_payment_chains_failed_total {self.payment_chains_failed_total}",
+            "# HELP ledgerguard_payment_chains_captured_total Total payment chains captured.",
+            "# TYPE ledgerguard_payment_chains_captured_total counter",
+            f"ledgerguard_payment_chains_captured_total {self.payment_chains_captured_total}",
+            "# HELP ledgerguard_payment_chains_reversed_total Total payment chains reversed.",
+            "# TYPE ledgerguard_payment_chains_reversed_total counter",
+            f"ledgerguard_payment_chains_reversed_total {self.payment_chains_reversed_total}",
         ]
         return "\n".join(lines) + "\n"

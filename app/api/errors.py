@@ -14,6 +14,7 @@ from app.domain.exceptions import (
     IncompatibleNormalSideError,
     InsufficientFundsError,
     InvalidExternalReferenceError,
+    InvalidPaymentChainError,
     InvalidStateTransitionError,
     InvalidTransferAmountError,
     MissingIdempotencyKeyError,
@@ -103,6 +104,14 @@ def register_exception_handlers(app: FastAPI) -> None:
     ) -> JSONResponse:
         return _error_response(
             status.HTTP_422_UNPROCESSABLE_CONTENT, "INVALID_TRANSFER_AMOUNT", str(exc)
+        )
+
+    @app.exception_handler(InvalidPaymentChainError)
+    async def handle_invalid_payment_chain(
+        _request: Request, exc: InvalidPaymentChainError
+    ) -> JSONResponse:
+        return _error_response(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "INVALID_PAYMENT_CHAIN", str(exc)
         )
 
     @app.exception_handler(InvalidExternalReferenceError)

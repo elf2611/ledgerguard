@@ -205,6 +205,18 @@ erDiagram
     ) RETURNS TABLE (id, tenant_id, currency VARCHAR(3), normal_side, name, balance_minor, held_minor, allow_overdraft, created_at)
     ```
     - Narrowly scoped `SECURITY DEFINER` function owned by `ledgerguard_definer` (`SET search_path = pg_catalog, ledgerguard, pg_temp`, `PUBLIC` revoked, `EXECUTE` granted only to `ledgerguard_app`). Locks tenant-scoped accounts in ascending UUID order (`ORDER BY a.id ASC FOR UPDATE OF a`) inside the caller's transaction without granting `UPDATE` on `accounts` to `ledgerguard_app`.
+  - **`ledgerguard.adjust_account_holds(...)` & Payment-Chain Grants (Migration `006`):**
+    ```sql
+    ledgerguard.adjust_account_holds(
+        p_tenant_id UUID,
+        p_currency CHAR(3),
+        p_adjustments JSONB      -- [{"account_id": "<uuid>", "delta_minor": <signed_int>}, ...]
+    ) RETURNS TABLE (applied BOOLEAN, outcome_code TEXT, failed_account_id UUID)
+    ```
+    - `SECURITY DEFINER` function owned by `ledgerguard_definer` (`SET search_path = pg_catalog, ledgerguard, pg_temp`, zero dynamic SQL, all references schema-qualified, `PUBLIC` revoked, `EXECUTE` granted only to `ledgerguard_app`). Migration `006` grants `UPDATE (held_minor)` on `ledgerguard.accounts` strictly to `ledgerguard_definer` (`ledgerguard_app` retains zero table- or column-level `UPDATE` on `accounts`).
+    - Validates strict JSONB typing (`jsonb_typeof`, `trunc(value) = value`, exact `{account_id, delta_minor}` keys, signed 64-bit `BIGINT` bounds in `NUMERIC`), filters `WHERE a.tenant_id = p_tenant_id` **before** `ORDER BY a.id ASC FOR UPDATE OF a` (tenant isolation enforced in SQL predicates — PostgreSQL RLS remains out of scope), and uses two-phase validate-then-apply so expected `INSUFFICIENT_FUNDS` returns `(FALSE, 'INSUFFICIENT_FUNDS', failed_account_id)` with zero row mutations and a healthy transaction.
+    - Column-restricted operational grants for `ledgerguard_app`: `UPDATE (status, failure_reason)` on `ledgerguard.payment_chains` and `UPDATE (status)` on `ledgerguard.payment_legs`.
+    - Partial unique index `uq_journal_entries_payment_chain_ref` on `ledgerguard.journal_entries (tenant_id, reference_type, reference_id) WHERE reference_type IN ('PAYMENT_CHAIN_CAPTURE', 'PAYMENT_CHAIN_REVERSAL')` enforces at most one capture and one reversal entry per chain.
 
 ---
 

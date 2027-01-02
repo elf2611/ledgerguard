@@ -426,11 +426,25 @@ Because every M3 endpoint executes all state changes in **one atomic PostgreSQL 
     5. **Independent session verification:** Query from a separate session to assert zero duplicate holds, exactly 1 `idempotency_keys` row (`COMPLETED`), and (for capture) exactly 1 `journal_entries` row and 1 `outbox_events` row.
 
 #### 4. API E2E & Concurrency Tests (`tests/integration/test_m3_4_payment_chains_api.py`)
-- HTTP contract tests for all 4 endpoints (`201`, `200`, `401`, `404` cross-tenant, `409` invalid state / idempotency conflict / `IN_PROGRESS` `Retry-After`, `422` float / bad legs / insufficient reversal funds).
-- **Concurrency Race Tests (Real PostgreSQL, `asyncio.gather`):**
+- **HTTP Contracts & Boundary Validation:**
+  - All 4 endpoints (`201`, `200`, `401`, `404` cross-tenant, `409` invalid state / idempotency conflict / `IN_PROGRESS` `Retry-After: 1`, `422` float / lexical scientific notation `1e3` / boolean / numeric string / bad legs / extra fields / missing `Idempotency-Key` / insufficient reversal funds).
+  - **Unexpected transition request bodies (Explicit Decision):** Transition endpoints (`/{id}/authorize`, `/{id}/capture`, `/{id}/reverse`) **reject any non-empty request body** with `422 INVALID_PAYMENT_CHAIN` (preventing silent misinterpretation of client-supplied partial amounts or extra fields), tested explicitly.
+  - **Replay fidelity:** Verify replayed responses preserve exact stored HTTP status and JSON body on all 4 endpoints, including `create` after capture (`201`), `authorize` `FAILED` (`200`), and `reverse` deterministic `422 INSUFFICIENT_FUNDS`.
+- **Metrics Accuracy (Baseline-Delta Assertions):**
+  - Increment counters **strictly after commit** using exact conditions:
+    - `payment_chains_created_total`: `not replayed`
+    - `payment_chains_authorized_total`: `not replayed and status == "AUTHORIZED"`
+    - `payment_chains_failed_total`: `not replayed and status == "FAILED"`
+    - `payment_chains_captured_total`: `not replayed`
+    - `payment_chains_reversed_total`: `not replayed and http_status == 200` (a fresh `422 INSUFFICIENT_FUNDS` reversal MUST NOT increment `payment_chains_reversed_total`)
+  - Assert counter **deltas from a baseline snapshot** (never absolute counts) so test order cannot affect results.
+- **Rate-Limit Isolation:** Exhaust rate limit on a **dedicated test tenant** (or isolated rate-limit config) so `429` testing never interferes with other E2E tests.
+- **Concurrency Race Tests (Real PostgreSQL, `AsyncClient` + `asyncio.gather`):**
   1. Concurrent `authorize` with different `Idempotency-Key`s on the same `PENDING` chain -> exactly 1 succeeds (`200 AUTHORIZED`), all others get `409 INVALID_STATE`, single hold placed.
-  2. Concurrent `capture` vs. `reverse` on the same `AUTHORIZED` chain -> exactly 1 wins (`CAPTURED` or `REVERSED`), loser gets `409 INVALID_STATE`, balances + holds + journals remain 100% consistent.
-  3. Concurrent `capture` (`B -> A`) against opposite-direction M2 direct transfers (`A -> B`) -> zero deadlocks or clean `40P01` retry recovery, `SUM(debits) == SUM(credits)`, `reconciled == true` on all accounts.
+  2. Concurrent `capture` vs. `reverse` on the same `AUTHORIZED` chain -> accept **both legal serialized FSM outcomes**:
+     - **Scenario A (`capture` locks first):** `capture` returns `200 CAPTURED` and `reverse` returns `200 REVERSED` (non-null `reversal_entry_id`) -> verify 2 posted journal entries (capture + reversal), 2 outbox events (`payment_chain.captured` + `payment_chain.reversed`), final status `REVERSED`, `held_minor == 0`, balances restored, statements `reconciled: true`.
+     - **Scenario B (`reverse` locks first):** `reverse` returns `200 REVERSED` (`reversal_entry_id: null`) and `capture` returns `409 INVALID_STATE` -> verify 0 journal entries, 0 outbox events, final status `REVERSED`, `held_minor == 0`, balances unchanged, statements `reconciled: true`.
+  3. Concurrent `capture` (`high -> low`) against opposite-direction M2 direct transfers (`low -> high`) -> both succeed (`200` & `201`), zero deadlocks or clean `40P01` retry recovery, `SUM(debits) == SUM(credits)`, `reconciled == true` on all accounts.
   4. Concurrent `authorize` of multiple chains drawing from the same wallet with limited funds -> exact subset authorized, rest committed `FAILED`, `available_minor >= 0` always preserved.
 
 ---
@@ -453,7 +467,7 @@ Because every M3 endpoint executes all state changes in **one atomic PostgreSQL 
 4. **M3.4 — API Layer, Metrics, Wiring & E2E Concurrency:**
    - `app/schemas/payment_chain.py`, `app/api/v1/payment_chains.py`, `app/api/errors.py`, `app/core/metrics.py`, `app/main.py`
    - `tests/integration/test_m3_4_payment_chains_api.py`
-   - Update `docs/DECISIONS.md` and `docs/DATABASE.md` after verification passes.
+   - Update `docs/DECISIONS.md` (M3 entry) and `docs/DATABASE.md` (document Migration `006`, `ledgerguard.adjust_account_holds(...)` `SECURITY DEFINER`, column-restricted privileges, and partial unique index — explicitly without implying PostgreSQL RLS) after verification passes.
 
 ---
 
